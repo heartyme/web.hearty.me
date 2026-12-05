@@ -105,15 +105,16 @@ function survey_notice(o, t){
 	const $n = $(".survey header .notice"),
 		$t = $(".survey .title");
 	if(o){
-		$t.hide();
-		$n.attr("title", t).fadeIn("fast").delay(4000).queue(function(){
+		// stop(true)：清掉上一則提示排隊中的 delay/fadeOut，避免新提示被延後，或標題與提示同時顯示
+		$t.stop(true).hide();
+		$n.stop(true).attr("title", t).fadeIn("fast").delay(4000).queue(function(){
 			$(this).fadeOut("slow", function(){
 				$t.fadeIn("slow");
 			}).dequeue();
 		});
 	}
 	else{
-		$n.hide(); $t.fadeIn();
+		$n.stop(true).hide(); $t.stop(true).fadeIn();
 	}
 }
 

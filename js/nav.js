@@ -90,7 +90,16 @@ function signout(f){
 
 	["hearty_u", "hearty_id", "hearty_em", "hearty_screenlock"].forEach(k => setcookie(k, "", -1));
 	window.sessionStorage.clear();
-	hj_href("signout");
+
+	// App 內：先解除推播與帳號的綁定並清網頁快取，再登出
+	// 須延後 hj_href：它會先 window.stop()，同一時間送出的 wv 指令會被取消、App 收不到
+	if(/iOS|Android/i.test(check_hjapp())){
+		location.assign("//hearty.me/wv?r=pushunregister&clearcache");
+		setTimeout(() => hj_href("signout"), 300);
+	}
+	else{
+		hj_href("signout");
+	}
 }
 
 function campaign__page(campaign){

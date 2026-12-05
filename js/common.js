@@ -552,9 +552,11 @@ function ga_evt_push(evt, val){
 	function fa_evt_push(evt, val){
 		// cdn.jsdelivr.net/npm/firebase@13.2.0/firebase-analytics-compat.js
 		try{
-			// Android
-			if(window.hj_AnalyticsWebInterface) 
-				window.hj_AnalyticsWebInterface.logEvent(evt, JSON.stringify(val));
+			// Android（WebMessageListener，僅 hearty.me 網域注入；舊版 App 無 postMessage，自動略過）
+			if(window.hj_AnalyticsWebInterface && typeof window.hj_AnalyticsWebInterface.postMessage=="function")
+				window.hj_AnalyticsWebInterface.postMessage(JSON.stringify({
+					command: "logEvent", name: evt, parameters: val || {}
+				}));
 
 			// iOS
 			else if(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.hj_AnalyticsWebInterface) 
@@ -690,15 +692,16 @@ function hj_lang(){
 	}
 	// 語言索引 (同 libs/languages.php)
 	function hj_lang_index(locale){
-		let langs = ["en-us", "zh-tw", "zh-cn", "es-es", "id-id", "pt-pt", "ja-jp", "ru-ru", "fr-fr", "de-de", "tr-tr", "vi-vn", "ko-kr", "th-th", "it-it", "pl-pl", "uk-ua", "nl-nl", "ro-ro", "sw-ke", "el-gr"];
+		let langs = ["en-us", "zh-tw", "zh-cn", "es-es", "id-id", "pt-pt", "ja-jp", "ru-ru", "fr-fr", "de-de", "tr-tr", "vi-vn", "ko-kr", "th-th", "it-it", "pl-pl", "uk-ua", "nl-nl", "ro-ro", "sw-ke", "el-gr", "hi-in", "bn-bd", "fil-ph", "ms-my", "cs-cz", "mr-in", "te-in", "ta-in", "hu-hu", "sv-se", "ha-ng", "my-mm", "am-et", "da-dk", "fi-fi", "nb-no", "sk-sk", "bg-bg"];
 		locale = (locale || navigator.language || "").toLowerCase();
 
 		// 中文：簡體 zh-cn，其餘 zh-tw
 		if(/^zh\b/.test(locale)) return /^zh-(cn|sg|my|hans)/.test(locale) ? 2 : 1;
 
-		// 完全相符，否則比對主語言碼
+		// 完全相符，否則比對主語言碼 (別名：tl→fil、no/nn→nb)
 		let i = langs.indexOf(locale);
-		if(i<0) i = langs.findIndex(l => l.split("-")[0]==locale.split("-")[0]);
+		let primary = {tl: "fil", no: "nb", nn: "nb"}[locale.split("-")[0]] || locale.split("-")[0];
+		if(i<0) i = langs.findIndex(l => l.split("-")[0]==primary);
 		return i<0 ? 0 : i;
 	}
 
@@ -964,10 +967,29 @@ function hj_firebase_init(){
 	}
 }
 
-function hj_fcm_init(onfinish){
+// Android App：是否該再次呼叫 /wv?r=pushnotification（localStorage: hearty_app_push = {u: 帳號, t: 時間戳}，2 天）
+function hj_app_push_due(){
+	const bucket = "hearty_app_push", interval = 2*24*60*60*1000, now = Date.now(), u = window.hj_username || "";
+	try{
+		let last = JSON.parse(localStorage.getItem(bucket) || "null");
+		if(last && last.u==u && now-last.t<interval) return false;
+		localStorage.setItem(bucket, JSON.stringify({u: u, t: now}));
+	}
+	catch(e){}
+	return true;
+}
+
+// force：使用者主動同意開啟通知時傳 true，不受 Android App 的詢問頻率限制
+function hj_fcm_init(onfinish, force){
 	onfinish = onfinish || function(){};
 
 	if(/iOS|Android/i.test(check_hjapp())){
+		// Android App 每次收到都會照實詢問通知權限（未授權時跳系統對話框或引導至設定），由網頁端避免重複打擾：
+		// 自動觸發（如每次打開通知面板）時，同一帳號 2 天內只呼叫一次；換帳號時照常呼叫，以重新綁定 FCM token
+		if(check_hjapp("Android") && !force && !hj_app_push_due()){
+			onfinish();
+			return;
+		}
 		location.assign("//hearty.me/wv?r=pushnotification"+(!window.hj_username ? "" : "&username="+hj_username));
 		onfinish();
 	}
@@ -1175,3 +1197,241 @@ if(navigator.permissions && navigator.permissions.query && navigator.geolocation
 			if(this.state=="granted") hearty_gps(true);
 		}).call(status);
 	}).catch($.noop);
+
+// Passkey (plans/passkey-web.md)：登入頁、帳號頁共用；App 原生橋接也集中在這裡
+// 手機 App 版號 (Hearty_iOS/2.5.11.8.1)，非 App 回傳空字串
+function hj_app_version(){
+	let m = (navigator.userAgent || "").match(/Hearty_(?:iOS|Android)\/([\d.]+)/);
+	return m ? m[1] : "";
+}
+// 版號逐段比較數字 (2.5.11.8.1 < 2.6 <= 2.6.0.1 < 2.10)
+function hj_version_gte(v, min){
+	let a = (v || "").split("."), b = (min || "").split(".");
+	for(let i=0; i<Math.max(a.length, b.length); i++){
+		let x = parseInt(a[i]) || 0, y = parseInt(b[i]) || 0;
+		if(x!=y) return x>y;
+	}
+	return true;
+}
+// App 原生橋接 (Android: window.hj_PasskeyInterface (WebMessageListener); iOS: webkit.messageHandlers.hj_PasskeyInterface)
+// 兩者都只在 hearty.me 網域注入；Android 須有 postMessage（舊版 App 無此介面）
+function hj_passkey_bridge(){
+	let a = window.hj_PasskeyInterface;
+	if(a && typeof a.postMessage=="function") return a;
+	return (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.hj_PasskeyInterface) || null;
+}
+// 是否可使用 Passkey：手機 App 須 >= 2.611.15 (版號格式 2.YMM.DD；2.611.15 起內建 Passkey 橋接)；macOS App 暫不支援
+function hj_passkey_supported(){
+	let app = check_hjapp();
+	if(app=="macOS") return false;
+	if(app && !hj_version_gte(hj_app_version(), "2.611.15")) return false;
+	return !!hj_passkey_bridge() || !!window.PublicKeyCredential;
+}
+// 支援自動填入 (Conditional UI)：瀏覽器與 App 皆由 isConditionalMediationAvailable() 判斷
+// App 內：Android 2.611.47+ 開啟 WebView 的 WebAuthn、iOS 依 WKWebView 支援；不支援時回傳 false，登入框照舊
+function hj_passkey_conditional_available(){
+	let pk = window.PublicKeyCredential;
+	if(!hj_passkey_supported() || !pk || typeof pk.isConditionalMediationAvailable!="function") return Promise.resolve(false);
+	return pk.isConditionalMediationAvailable().catch(function(){ return false; });
+}
+
+function hj_b64url_buf(s){
+	s = (s || "").replace(/-/g, "+").replace(/_/g, "/");
+	let bin = atob(s+"===".slice((s.length+3)%4)), a = new Uint8Array(bin.length);
+	for(let i=0; i<bin.length; i++) a[i] = bin.charCodeAt(i);
+	return a.buffer;
+}
+function hj_buf_b64url(buf){
+	let a = new Uint8Array(buf), s = "";
+	for(let i=0; i<a.length; i++) s += String.fromCharCode(a[i]);
+	return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+// 登入／確認身分：輸入伺服器的 JSON options，輸出 WebAuthn JSON (Promise)
+function hj_passkey_get(o, signal, conditional){
+	if(hj_passkey_bridge() && !conditional) return hj_passkey_native("get", o);
+
+	let pk = window.PublicKeyCredential, publicKey;
+	try{
+		publicKey = pk.parseRequestOptionsFromJSON ? pk.parseRequestOptionsFromJSON(o) : $.extend({}, o, {
+			challenge: hj_b64url_buf(o.challenge),
+			allowCredentials: (o.allowCredentials || []).map(function(c){ return $.extend({}, c, {id: hj_b64url_buf(c.id)}); })
+		});
+	}
+	catch(e){
+		return Promise.reject(e);
+	}
+	let req = {publicKey: publicKey};
+	if(signal) req.signal = signal;
+	if(conditional) req.mediation = "conditional";
+	return navigator.credentials.get(req).then(hj_passkey_json);
+}
+// 建立：輸入伺服器的 JSON options，輸出 WebAuthn JSON (Promise)
+function hj_passkey_create(o){
+	if(hj_passkey_bridge()) return hj_passkey_native("create", o);
+
+	let pk = window.PublicKeyCredential, publicKey;
+	try{
+		publicKey = pk.parseCreationOptionsFromJSON ? pk.parseCreationOptionsFromJSON(o) : $.extend(true, {}, o, {
+			challenge: hj_b64url_buf(o.challenge),
+			user: $.extend({}, o.user, {id: hj_b64url_buf(o.user.id)}),
+			excludeCredentials: (o.excludeCredentials || []).map(function(c){ return $.extend({}, c, {id: hj_b64url_buf(c.id)}); })
+		});
+	}
+	catch(e){
+		return Promise.reject(e);
+	}
+	return navigator.credentials.create({publicKey: publicKey}).then(hj_passkey_json);
+}
+	// PublicKeyCredential → WebAuthn JSON (toJSON() 不可用時自行編碼)
+	function hj_passkey_json(c){
+		if(!c) throw new DOMException("", "NotAllowedError");
+		try{
+			if(typeof c.toJSON=="function") return c.toJSON();
+		}
+		catch(e){}
+
+		let r = c.response, j = {
+			id: c.id, 
+			rawId: hj_buf_b64url(c.rawId), 
+			type: c.type, 
+			response: {clientDataJSON: hj_buf_b64url(r.clientDataJSON)}, 
+			clientExtensionResults: typeof c.getClientExtensionResults=="function" ? c.getClientExtensionResults() : {}
+		};
+		if(r.attestationObject){
+			j.response.attestationObject = hj_buf_b64url(r.attestationObject);
+			j.response.transports = typeof r.getTransports=="function" ? r.getTransports() : [];
+		}
+		else{
+			j.response.authenticatorData = hj_buf_b64url(r.authenticatorData);
+			j.response.signature = hj_buf_b64url(r.signature);
+			j.response.userHandle = r.userHandle ? hj_buf_b64url(r.userHandle) : null;
+		}
+		return j;
+	}
+	// App 原生橋接（postMessage）：
+	// 送出 {command:"get"|"create", request:<options JSON 字串>, callbackId}
+	// 回覆 {callbackId, ok:true, credential:<WebAuthn JSON>} 或 {callbackId, ok:false, error:"NotAllowedError"|...}
+	// - Android：postMessage 須傳字串，回覆經 hj_PasskeyInterface.onmessage
+	// - iOS：WKScriptMessageHandlerWithReply，postMessage 回傳 Promise
+	var hj_passkey_callbacks = {};
+	function hj_passkey_native(command, request){
+		return new Promise(function(resolve, reject){
+			let id = "pk"+Date.now()+Math.random().toString(36).slice(2), 
+				json = JSON.stringify(request);
+			hj_passkey_callbacks[id] = function(r){
+				delete hj_passkey_callbacks[id];
+				try{
+					if(typeof r=="string") r = JSON.parse(r);
+				}
+				catch(e){
+					r = null;
+				}
+				if(r && r.ok) resolve(typeof r.credential=="string" ? JSON.parse(r.credential) : r.credential);
+				else reject(new DOMException("", (r && r.error) || "NotAllowedError"));
+			};
+			try{
+				let msg = {command: command, request: json, callbackId: id},
+					a = window.hj_PasskeyInterface;
+				// Android
+				if(a && typeof a.postMessage=="function"){
+					a.onmessage = function(e){
+						let r;
+						try{
+							r = JSON.parse(e.data);
+						}
+						catch(err){
+							return;
+						}
+						if(r && r.callbackId) hj_passkey_callback(r.callbackId, r);
+					};
+					a.postMessage(JSON.stringify(msg));
+				}
+				// iOS
+				else{
+					let p = window.webkit.messageHandlers.hj_PasskeyInterface.postMessage(msg);
+					if(p && typeof p.then=="function") p.then(function(r){
+						hj_passkey_callback(id, r);
+					}, function(){
+						hj_passkey_callback(id, {ok: false, error: "NotAllowedError"});
+					});
+				}
+			}
+			catch(e){
+				delete hj_passkey_callbacks[id];
+				reject(e);
+			}
+		});
+	}
+	function hj_passkey_callback(id, r){
+		if(hj_passkey_callbacks[id]) hj_passkey_callbacks[id](r);
+	}
+// 通知密碼管理器 (signalUnknownCredential / signalAllAcceptedCredentials / signalCurrentUserDetails)；不支援時略過
+function hj_passkey_signal(method, data){
+	try{
+		let pk = window.PublicKeyCredential;
+		if(pk && typeof pk[method]=="function") pk[method](data).catch($.noop);
+	}
+	catch(e){}
+}
+
+// App 生物辨識鎖橋接 (hj_AppLockInterface)：App 注入才有，舊版 App、網頁、macOS App 沒有
+// 送出 {command:"status"|"enable"|"disable"|"lock", callbackId}
+// 回覆 {callbackId, ok, enabled, available, type:"faceID"|"touchID"|"opticID"|"biometric"|"passcode"|"none", canLock?, error?}
+// - Android：postMessage 須傳字串，回覆經 hj_AppLockInterface.onmessage
+// - iOS：WKScriptMessageHandlerWithReply，postMessage 回傳 Promise
+// - canLock：App 支援 lock 指令；沒有此欄位的舊版 App 一律視為沒有 App 鎖 (applock_status 回 null)
+// 設定以 App 為準 (屬於這台裝置)，不存網頁端；設定入口只在帳號頁 (account.js applock_edit)
+function applock_bridge(){
+	return window.hj_AppLockInterface || window.webkit?.messageHandlers?.hj_AppLockInterface;
+}
+var applock_callbacks = {}; // Android onmessage 依 callbackId 找回對應的 Promise
+// 一定會 resolve：沒有橋接、失敗、App 未回覆 (3 秒逾時) 時回 {ok:false, error}
+function applock_native(command){
+	return new Promise(function(resolve){
+		let id = "al"+Date.now()+Math.random().toString(36).slice(2),
+			a = applock_bridge(),
+			done = function(r){
+				if(!applock_callbacks[id]) return;
+				delete applock_callbacks[id];
+				clearTimeout(timer);
+				resolve(r || {ok: false, error: "NotAllowedError"});
+			},
+			timer = setTimeout(function(){
+				done({ok: false, error: "Timeout"});
+			}, command=="enable" ? 120000 : 3000); // enable 須等用戶完成驗證
+		applock_callbacks[id] = done;
+		try{
+			let msg = {command: command, callbackId: id};
+			// Android：傳字串，回覆經 onmessage
+			if(a===window.hj_AppLockInterface){
+				a.onmessage = function(e){
+					try{
+						let r = JSON.parse(e.data);
+						applock_callbacks[r.callbackId]?.(r);
+					}
+					catch(err){}
+				};
+				a.postMessage(JSON.stringify(msg));
+			}
+			// iOS：postMessage 回傳 Promise (沒有橋接時 a 為 undefined，丟出例外)
+			else a.postMessage(msg).then(done, function(){
+				done();
+			});
+		}
+		catch(e){
+			done();
+		}
+	});
+}
+// 目前狀態 (每次重新向 App 查詢，帳號頁變更後回到日記頁也是最新)；沒有橋接、舊版 App (沒有 canLock)、查詢失敗時回 null
+function applock_status(){
+	return applock_native("status").then(function(r){
+		return r.ok && r.canLock ? r : null;
+	});
+}
+// 解鎖方式名稱 (a-applock-5～9)，用於 %t
+function applock_type_name(r){
+	let type = {faceID: 5, touchID: 6, opticID: 7, biometric: 8, passcode: 9}[r.type];
+	return type ? _h("a-applock-"+type) : "";
+}

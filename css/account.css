@@ -539,3 +539,50 @@ label[for="gender_female"]{
 		flex-flow: column wrap;
 	}
 }
+
+/* Passkey (plans/passkey-web.md) */
+.passkey_list{
+	list-style: none;
+	margin: 0 .5em;
+	padding: 0;
+}
+	.passkey_list li{
+		padding: .6em 0;
+		border-bottom: 1px dashed #ddd;
+		line-height: 1.6;
+	}
+	.passkey_list li:last-child{
+		border-bottom: none;
+	}
+	.passkey_name{
+		display: flex;
+		align-items: center;
+		gap: .8em;
+		word-break: break-all;
+	}
+		.passkey_name > span{
+			flex: 1;
+			font-weight: bold;
+		}
+		.passkey_name > a{
+			color: #bc8f8f;
+			cursor: pointer;
+			padding: .2em;
+		}
+		.passkey_name > a:hover{
+			color: #a07070;
+		}
+	.passkey_meta{
+		font-size: smaller;
+		color: #888;
+	}
+		.passkey_meta > span:not(:last-child)::after{
+			content: " · ";
+		}
+	.passkey_current{
+		color: #4caf50;
+	}
+	.passkey_empty small{
+		display: block;
+		color: #888;
+	}

@@ -142,7 +142,7 @@ function nav_goodnight(p, no_animation){
 function alice_opinions_toggle(o){
 	let $q = $(".alice_inner [data-quote]"),
 		$o = $(".alice_inner [data-opinions]"),
-		$u = $o.find("ul");
+		$u = $o.find("ul").finish(); // 淡出中 is(":hidden") 仍為 false，且其 callback 會在重新開啟後才加上 data-off；先結束動畫再判斷
 	if(o||$u.is(":hidden")){
 		$o.removeAttr("data-off");
 		$q.attr("data-blur", "");

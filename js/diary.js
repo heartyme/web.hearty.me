@@ -83,6 +83,9 @@ function URL_handling(){
 	// Purchased
 	else if(!!getUrlPara("purchased") || !!getUrlPara("iap")) hj_after_purchase();
 
+	// 寫新日記（App 主畫面捷徑：hearty://d?new=1）
+	else if(!!getUrlPara("new")) post_create();
+
 	// Add Images
 	else if(!!getUrlPara("img")) post_create().then(function(){post_picture(true);});
 
@@ -170,6 +173,17 @@ function hj_firstrun(){
 		hj_tutorial("init");
 	}
 }
+	function slick_wheel(e){ // 滾輪切換 slick：一次滾動只切一張（滾輪／觸控板慣性會連續送出大量 wheel 事件）
+		e.preventDefault();
+		var $s = $(this), 
+			dy = e.originalEvent.deltaY;
+		clearTimeout($s.data("wheel_timer"));
+		$s.data("wheel_timer", setTimeout(function(){
+			$s.removeData("wheel_lock");
+		}, 250)); // 停止滾動 250ms 後才解鎖
+		if($s.data("wheel_lock") || !dy) return;
+		$s.data("wheel_lock", true).slick("slick"+(dy<0 ? "Next" : "Prev"));
+	}
 	function hj_tutorial(action){
 		var $s = $(".tutorial_slider");
 		if(!$s.length) return false;
@@ -196,13 +210,7 @@ function hj_firstrun(){
 					nextArrow: '<div class="tutorial_arrow fal fa-chevron-right" onclick="hj_tutorial(\'forward\')"></div>'
 				}).on("edge", function(){
 					hj_tutorial("finish");
-				}).on("wheel", function(e){ // 滾輪
-					e.preventDefault();
-					$(this).slick("slick"+(
-						e.originalEvent.deltaY<0 ? 
-						"Next" : "Prev"
-					));
-				});
+				}).on("wheel", slick_wheel);
 				$s.find("img").on("click", function(){
 					hj_tutorial("next");
 				});
@@ -242,7 +250,7 @@ function whats_your_name(name){
 				$(".hj_user .name").attr("data-text", name);
 				alertify.set({labels: {ok: '<i class="fas fa-check-circle"></i> '+_h("e-name-4"), cancel: _h("e-no-0")}, buttonReverse: false});
 				alertify.confirm('<i class="far fa-flower"></i> '+_h("e-name-2", {$name: name})+"<br>"+_h("e-name-3"), function(e){
-					if(e) hj_fcm_init();
+					if(e) hj_fcm_init(null, true); // 使用者主動同意，不受頻率限制
 					free_trial_activate();
 				});
 			}
@@ -614,7 +622,7 @@ function hj_rmenu_toggle(e, o, $l){
 		$r.css({
 			top: Math.min(e.clientY, $l.height()-$r.height()-30)+"px", 
 			left: Math.min(e.clientX, $l.width()-$r.width()-30)+"px"
-		}).show();
+		}).finish().show(); // finish()：避免淡出未完成時 show()，淡出結束後又被隱藏
 	}
 	else{
 		$r.fadeOut("slow");
@@ -781,27 +789,8 @@ function editor_include_once(){
 	}
 }
 
-// 手機上，與游標同步下捲
-function editor_editable_scroll_to_bottom(e, el){
-	if(is_touch_device() && e.keyCode==13 && 
-		// Android App 彈出的鍵盤為絕對定位，會蓋住日記編輯器的下半部
-		// 保留預設行為，可在打字換行時，自動切至下一行
-		!check_hjapp("Android")
-	){
-		var $pg = $(".bk-page"), 
-			range = window.getSelection().getRangeAt(0), 
-			r = document.createRange(), 
-			editable_height = Number($pg.find("#editor_editable").height());
-
-		r.selectNodeContents(el); r.setStart(range.endContainer, range.endOffset);
-		if(r.cloneContents().textContent.toString().length<2){
-			if(check_OS("iOS")) $("body").scrollTop(editable_height-(
-				window.screen.availHeight>=812 ? 333 : 258 // iOS Keybaord Size
-			)); // ALT: $("body").scrollTop($("body").scrollTop()+20);
-			else $pg.scrollTop(editable_height); // Android Web，捲到底
-		}
-	}
-}
+// 已改由 editor_focus_zoomin 的 input 事件處理；versions/a/diary.php 的 onkeydown 仍呼叫，同步 versions/b 後可刪
+function editor_editable_scroll_to_bottom(){}
 
 // 字體
 function hj_fontresize(n, $e){
@@ -1363,8 +1352,9 @@ function catalog_search_toggle(o){
 		case "toggle":
 			var $c = $(".catalog"), 
 				$b = $c.find(".btn_search");
-			$c.find(".diaries").slideUp(50, function(){
-				$(this).html($("<div>", {class: "catalog_loading"})).slideDown("slow");
+			// 立即放入讀取中圖示（原 slideUp callback 可能晚於查詢結果才執行，蓋掉已載入的目錄）
+			$c.find(".diaries").html($("<div>", {class: "catalog_loading"})).each(function(){
+				this.animate?.([{opacity: 0}, {opacity: 1}], {duration: 400, easing: "ease-out"});
 			});
 
 			// 圖示切換
@@ -2391,7 +2381,7 @@ function sticker__edit_mode(bundle_id, asset_id, on, scrollintoview){
 
 	// 手機：剪下時隱藏日記上方並捲至貼紙，黏貼後還原
 	if(touch_device){
-		$p.find("header,.frame").toggle(!on);
+		$p.find("header,.frame").finish().toggle(!on); // finish()：避免編輯區放大的 slideUp 未完成時還原，結束後又被隱藏
 		if(on){
 			$p.css({"border-top": "none"}).get(0)?.scroll({
 				top: Math.floor($a.get(0).offsetTop-$p.height()/4), 
@@ -3381,12 +3371,41 @@ function sticker__list(set_num, set_alias){
 function editor_focus_zoomin(){
 	var is_mobile = is_touch_device() || $(window).width()<=767, 
 		is_iOS = check_OS("iOS"), 
-		editor_topmargin = $("#editor").get(0)?.offsetTop;
+		is_iOS_app = check_hjapp("iOS"), 
+		editor_topmargin = $("#editor").get(0)?.offsetTop, 
+		caret_frame = 0, // 輸入時對齊游標的 requestAnimationFrame，同一畫格只量一次
+		vv = window.visualViewport, 
+		vv_timer = 0, 
+		vv_first = true, // 聚焦後第一次停止（鍵盤升起）做完整對齊，之後只確保游標可見
+		// visualViewport 縮放或平移停止 100ms 後對齊游標（鍵盤動畫期間會觸發多次，取最後一次）：
+		// 涵蓋鍵盤升起、鍵盤高度改變（候選列、切換表情鍵盤），以及 iOS WebKit 依聚焦當下（收合前）的舊位置整頁上推
+		vv_settle = function(){
+			clearTimeout(vv_timer);
+			vv_timer = setTimeout(function(){
+				editor_caret_align($(".bk-page").get(0), $("#editor_editable").get(0), vv_first);
+				vv_first = false;
+			}, 100);
+		}, 
+		vv_listen = function(on){
+			if(!vv) return;
+			clearTimeout(vv_timer);
+			for(let type of ["resize", "scroll"]){
+				vv.removeEventListener(type, vv_settle);
+				if(on) vv.addEventListener(type, vv_settle);
+			}
+		};
 	// 每次載入可編輯的日記都會呼叫，先移除舊的避免重複累積
 	$("#editor_editable").off(".zoomin").on("focus.zoomin", function(){
-		$(".mh-head .left,.mh-head .right:first>div,.bk-underlayer").hide();
+		var $p = $(".bk-page"), e = this;
 
-		$(".bk-page").find("header,.frame").slideUp(80);
+		$(".mh-head .left,.mh-head .right:first>div,.bk-underlayer").hide();
+		// 收起標題與照片後，捲動容器 .bk-page 的 scrollTop 不會跟著歸零，游標會被捲出畫面，收合後重新對齊。
+		// iOS App：立即隱藏而不用 slideUp 動畫，縮短原生整頁上推到被拉回原位之間的時間，減輕畫面上下抖動；
+		// 網頁版（含電腦版）維持 slideUp：滑鼠點擊時 focus 早於游標落點，立即對齊會量到開頭而捲回頂端
+		var $fold = $p.find("header,.frame"), 
+			align = function(){ editor_caret_align($p.get(0), e, true); };
+		if(is_iOS_app){ $fold.hide(); align(); }
+		else $fold.slideUp(80).promise().done(align);
 		$(".mh-head .right:last").fadeIn();
 
 		if(is_mobile) $(".editor_toolbelt").hide();
@@ -3395,47 +3414,40 @@ function editor_focus_zoomin(){
 		$(".bk-list .bk-page,.bk-list #editor").css({"border-top": "none"});
 		$("#editor .bundle").css({"pointer-events": "none"}).fadeTo("fast", 0.4);
 
-		if(is_iOS){
-			// 延遲 0.3秒後，再至頂 (等鍵盤彈出)
-			setTimeout(function(){
-				// 游標位置<100，則捲至頂
-				let cursor_pos = get_cursor_position($("#editor_editable"));
-				if(cursor_pos<100) ios_body_position_fix(); // $(window).scrollTop(0);
+		// 鍵盤彈出晚於收合動畫時，等鍵盤升起後再對齊一次（外接鍵盤、鍵盤已開著則只有上面收合後的對齊）
+		vv_first = true;
+		vv_listen(true);
 
-				// ALT: $("#editor_editable").get(0)?.scrollIntoView();
-			}, 400); // 實測 400ms 才能確保 iOS鍵盤完全載入
-		}
-		else{
-			$(window).scrollTop(0);
-
-			// Add: Back to Blur
-			hj_editor_history("add", "[editable_blur]");
-		}
+		// Add: Back to Blur (Android 返回鍵收起鍵盤)
+		if(!is_iOS) hj_editor_history("add", "[editable_blur]");
+	}).on("input.zoomin", function(){
+		// 打字、換行時游標被鍵盤遮住就捲上來（不用 keydown 判斷 Enter：Android 輸入法的 keyCode 多為 229）
+		if(!is_mobile || caret_frame) return;
+		let p = $(this).closest(".bk-page").get(0);
+		caret_frame = requestAnimationFrame(function(){
+			caret_frame = 0;
+			editor_caret_visible(p);
+		});
 	}).on("blur.zoomin", function(){
-		$(".mh-head .left,.bk-underlayer,.bk-page header,.bk-page .frame,.mh-head .right:first > div").show();
-		$(".bk-page").find("header,.frame").slideDown(80);
+		var $p = $(".bk-page");
+		vv_listen(false);
+
+		$(".mh-head .left,.bk-underlayer,.mh-head .right:first > div").show();
+		$p.find("header,.frame").finish().show(); // finish()：避免 slideUp 未完成就失焦，結束後又被隱藏
 
 		if(is_mobile) $(".editor_toolbelt").slideDown();
 
 		$(".mh-head .right:last").hide();
 		$("body").css({"overflow-y": "auto"});
 		$(".hj-main").css({padding: "3.6em 0 2em 0"});
-		$(".bk-page").css({"border-top": "1em solid transparent"});
+		$p.css({"border-top": "1em solid transparent"});
+		editor_fit_keyboard($p.get(0), true);
 		$(".bk-list #editor").css({"border-top": "1px dashed #ccc"});
 		$("#editor .bundle").css({"pointer-events": "auto"}).fadeTo("fast", 1);
 
-		if($(".bk-page").scrollTop()<editor_topmargin)
-			$(".bk-page").get(0)?.scroll({
-				top: editor_topmargin, 
-				behavior: "instant"
-			});
+		if($p.scrollTop()<editor_topmargin)
+			$p.get(0)?.scroll({top: editor_topmargin, behavior: "instant"}); // instant 避開 .scroll-smoothly
 
-			/* LEGACY
-			$(".bk-page")
-				.removeClass("scroll-smoothly")
-				.scrollTop(editor_topmargin)
-				.addClass("scroll-smoothly");
-			*/
 		autosave_the_change();
 
 		// Detach: Back to Blur
@@ -3443,18 +3455,96 @@ function editor_focus_zoomin(){
 		else hj_editor_history("detach", "[editable_blur]");
 	});
 }
-	function get_cursor_position($e){
-		let position = 0, 
-		selection = window.getSelection(); // 取得當前選取範圍
-
-		if(selection.rangeCount>0){
-			let range = selection.getRangeAt(0), // 取得目前選取範圍
-				preCaretRange = range.cloneRange(); // 複製範圍
-			preCaretRange.selectNodeContents($e.get(0)); // 選取整個可編輯區域
-			preCaretRange.setEnd(range.endContainer, range.endOffset); // 設定結束位置為當前游標位置
-			position = preCaretRange.toString().length; // 計算游標位置 (字數)
+	// 對齊游標：top 為真且靠近開頭 (<100字) 先捲回頂端；之後游標仍在可視區外 (含鍵盤遮住，如前 100 字內有大量空行) 再捲到約 1/3 處
+	function editor_caret_align(p, e, top){
+		if(!p) return;
+		// 先歸零鍵盤彈出時被原生捲動的視窗 (iOS 整頁上移)，再量游標位置，否則量到的是偏移前的座標
+		window.scroll(0, 0);
+		editor_fit_keyboard(p);
+		if(top && get_cursor_position(e)<100)
+			p.scroll({top: 0, behavior: "instant"}); // instant 避開 .scroll-smoothly
+		editor_caret_visible(p);
+	}
+	// 鍵盤只縮小 visual viewport、不縮小 layout viewport 時（iOS；vh 不變），.bk-page (78vh) 有一截在鍵盤下方，
+	// 游標仍算在捲動容器的可視範圍內，WebKit 不捲 .bk-page，改把整頁往上推，標題與照片收合後游標上移，就被推出畫面上方。
+	// 此時把 .bk-page 底部貼齊鍵盤上緣（等同 Android App 縮小 WebView 後 78vh 跟著變小），游標改由 .bk-page 自己捲動；
+	// 書背 (.bk-back) 等書本部件 (80vh) 也一併縮小，否則 .bk-page 下方、鍵盤後面會露出書背；
+	// 只縮 absolute 的部件，不縮 .bk-book：它參與排版，縮小會讓書本下移、內頁頂端跟著下移，下次對齊又再縮小
+	// 沒有鍵盤遮住（外接鍵盤、已收起、Android App 的 innerHeight 已跟著縮小）或 off 為真（失焦）時還原
+	function editor_fit_keyboard(p, off){
+		if(!p) return;
+		let vv = window.visualViewport, 
+			$book = $(p).closest(".bk-book"), 
+			$parts = $book.find(".bk-front,.bk-back,.bk-cover,.bk-cover-back,.bk-left");
+		if(off || !vv || window.innerHeight-vv.height < window.innerHeight*0.15){
+			$parts.add(p).css({"max-height": "", "min-height": ""});
+			return;
 		}
-		return position;
+		// CSS 的 min-height: 360px 在小螢幕會大於鍵盤上方空間
+		let top = p.getBoundingClientRect().top, 
+			h = Math.max(vv.offsetTop+vv.height-top, 120), 
+			gap = $book.length ? top-$book.get(0).getBoundingClientRect().top : 0; // 內頁距書本頂端 (top: 5px)
+		$(p).css({"max-height": h, "min-height": 0});
+		$parts.css({"max-height": h+gap*2, "min-height": 0}); // 底部再留同樣寬的書緣
+	}
+	// 游標在可視區外 (含鍵盤遮住) 才捲到約 1/3 處。
+	// 可視區取 .bk-page 與 visual viewport 的交集；rect 為 layout viewport 座標，visual viewport 被平移時須加上 offsetTop
+	function editor_caret_visible(p){
+		let r = p && editor_caret_rect(p);
+		if(!r) return;
+		let pr = p.getBoundingClientRect(), 
+			vv = window.visualViewport, 
+			top = Math.max(pr.top, vv ? vv.offsetTop : 0), 
+			bottom = Math.min(pr.bottom, vv ? vv.offsetTop+vv.height : window.innerHeight);
+		if(r.top<top || r.bottom>bottom)
+			p.scroll({
+				top: Math.max(p.scrollTop+r.top-top-(bottom-top)/3, 0), 
+				behavior: "instant"
+			});
+	}
+	// 游標 (選取範圍的拖曳端) 位置，不在 p 內或量不到則回傳 null。
+	// 空行的折疊 range 高度為 0 (WebKit、Chromium 皆會)，改量相鄰的字元或 <br>：
+	// 前一個是換行 (\n、<br>) 時游標在其下一行，往下推一個行高；前面沒有可量的則量後一個 (與游標同一行)
+	function editor_caret_rect(p){
+		let sel = window.getSelection(), 
+			c = sel.focusNode, o = sel.focusOffset;
+		if(!c || !p.contains(c)) return null;
+
+		let probe = document.createRange();
+		probe.setStart(c, o);
+		let r = probe.getBoundingClientRect();
+		if(r.height>0) return r;
+
+		// 量單一字元 (文字節點第 i 字) 或 <br>；回傳 {rect, newline}
+		let measure = function(node, i){
+			if(!node) return null;
+			if(node.nodeType==3){
+				if(i<0 || i>=node.length) return null;
+				probe.setStart(node, i); probe.setEnd(node, i+1);
+			}
+			else if(node.nodeName=="BR") probe.selectNode(node);
+			else return null;
+			let rect = probe.getBoundingClientRect();
+			return rect.height>0 ? {rect: rect, newline: node.nodeType!=3 || node.data[i]=="\n"} : null;
+		}, 
+		prev = c.nodeType==3 ? measure(c, o-1) : measure(c.childNodes[o-1], (c.childNodes[o-1]?.length || 0)-1), 
+		next = c.nodeType==3 ? measure(c, o) : measure(c.childNodes[o], 0);
+
+		if(prev && prev.newline){
+			let lh = parseFloat(getComputedStyle(c.nodeType==3 ? c.parentElement : c).lineHeight) || prev.rect.height;
+			return {top: prev.rect.top+lh, bottom: prev.rect.bottom+lh};
+		}
+		return (prev || next)?.rect || null;
+	}
+	// 游標前的字數
+	function get_cursor_position(e){
+		let sel = window.getSelection();
+		if(!e || !sel.rangeCount) return 0;
+		let range = sel.getRangeAt(0), 
+			pre = document.createRange();
+		pre.selectNodeContents(e);
+		pre.setEnd(range.endContainer, range.endOffset);
+		return pre.toString().length;
 	}
 
 // Youtube 影片
@@ -3662,14 +3752,15 @@ function post_query(post_id, via_backbtn){
 			$page.children(".prologue").hide();
 			$page.children(".diary").removeAttr("data-hidden");
 
-			$subject.add($editable).hide();
-			$subject.slideDown("fast", function(){
-				$editable.slideDown("fast", function(){
-					$(this).add($subject).show();
-				});
+			// 換篇動畫：以 Web Animations API 呈現，不寫入 display/opacity，
+			// 被打斷或重複觸發也不會停在隱藏狀態（原 jQuery slideDown/fadeTo 偶發導致內容不顯示）
+			$subject.add($editable).css({display: ""}); // 清除殘留的 display:none
+			[$subject, $editable, $page.find(".frame")].forEach(function($e, i){
+				$e.get(0)?.animate?.([
+					{opacity: 0, transform: "translateY(-0.4em)"},
+					{opacity: 1, transform: "none"}
+				], {duration: 360, delay: i*80, easing: "ease-out", fill: "backwards"});
 			});
-
-			$(".bk-page .frame").fadeTo("normal", 0).fadeTo("slow", 1);
 
 			var post = r["Values"], 
 				post_writer = post["writer"]["username"] || hj_writer, 
@@ -3826,13 +3917,7 @@ function post_query(post_id, via_backbtn){
 					$(this).find(".dots").on("click", function(e){
 						e.stopPropagation();
 					});
-				}).on("wheel", function(e){ // 滾輪
-					e.preventDefault();
-					$(this).slick("slick"+(
-						e.originalEvent.deltaY<0 ? 
-						"Next" : "Prev"
-					));
-				}).on("afterChange", function(){
+				}).on("wheel", slick_wheel).on("afterChange", function(){
 					$(this).slick("slickPause");
 				}).find(".dots").on("click", function(e){
 					e.stopPropagation();
@@ -4152,6 +4237,9 @@ function post_revise(retry){
 					url: "//hearty.me/signout", 
 					type: "GET", 
 					async: true
+				}).always(function(){
+					// App 內：解除推播與帳號的綁定並清網頁快取
+					if(/iOS|Android/i.test(check_hjapp())) location.assign("//hearty.me/wv?r=pushunregister&clearcache");
 				});
 			});
 
@@ -4508,15 +4596,75 @@ function sha_256(a){
 	return sha256((a||"").toString());
 }
 
+// App 鎖 (hj_AppLockInterface，橋接在 common.js) 已開啟的裝置不使用 Pin 碼螢幕鎖：每台裝置只會出現一道鎖
+// 設定入口只在帳號頁，這裡只負責鎖定與導去設定；applock_status 回 null (沒有 App 鎖、查詢失敗) 一律照舊使用 Pin 碼
+// 詢問是否前往帳號頁開啟 App 鎖 (e-lock-6：Pin 碼解鎖後；e-lock-8：沒有 Pin 碼時按「鎖」)；on_cancel：按「否」時呼叫 (選填)
+function applock_offer(key, r, on_cancel){
+	alertify.set({labels: {ok: '<i class="fas fa-fingerprint"></i> '+_h("e-lock-7"), cancel: _h("e-no-0")}, buttonReverse: false});
+	alertify.confirm('<i class="fal fa-lock"></i> '+_h(key, {"%t": applock_type_name(r)}), function(e){
+		if(e) open_url("/account?applock=1");
+		else on_cancel?.();
+	});
+}
+// 在 App 中以 Pin 碼解鎖後，提示一次改用 App 鎖
+function applock_suggest(){
+	let k = "hearty_applock_suggested";
+	try{
+		if(localStorage.getItem(k)) return;
+	}
+	catch(e){
+		return;
+	}
+	applock_status().then(function(r){
+		if(!r?.available || r.enabled) return;
+		try{
+			localStorage.setItem(k, "1");
+		}
+		catch(e){}
+		applock_offer("e-lock-6", r);
+	});
+}
+
+// 螢幕鎖 Pin 碼跟著帳號 (雲端 hearty_users.pincode)，Cookie hearty_screenlock 只是這台裝置的快取 (SHA256)
+// 查詢雲端 Pin 碼並同步 Cookie；一定 resolve {online, pin}，pin 為 SHA256 (沒有 Pin 碼時為 "")
+// 查詢失敗、離線：online 為 false，pin 改用 Cookie (與頁面載入時相同，只有會員才使用 Cookie)
+function screenlock_lookup(){
+	return new Promise(function(resolve){
+		let offline = function(){
+			resolve({online: false, pin: hj_membership()[0] ? getcookie("hearty_screenlock") : ""});
+		};
+		hj_update({action: "screenlock_lookup"}).then(function(r){
+			if(r?.["Status"]!=1) return offline();
+			let pin = r["Values"]["pincode"] ? sha_256(r["Values"]["pincode"]) : "";
+			setcookie("hearty_screenlock", pin, pin ? 365 : 1);
+			resolve({online: true, pin: pin});
+		}, offline);
+	});
+}
+
+// 頁面上的 Pin 碼：$sl.data("pincode") (SHA256，向下相容明碼)；設置中第一次輸入的 Pin 碼暫存在 $sl.data("pincode_setup")
 function screenlock(action, para){
-	var $sl = $(".screenlock"), 
+	let $sl = $(".screenlock"), 
 		pincode = $sl.data("pincode"), 
 		$pin = $sl.find(".pin"), 
-		isset = !(pincode==null);
+		isset = pincode!=null, 
+		// 這台裝置不再使用 Pin 碼：清掉頁面與 Cookie，收起鎖定畫面
+		clear = function(){
+			screenlock(false);
+			setcookie("hearty_screenlock", "", 1);
+			$sl.data({pincode: null});
+			$pin.attr({title: "🔒 "+_h("e-pincode-0")});
+		}, 
+		// 以 Pin 碼鎖定 (pin：SHA256)
+		lock = function(pin){
+			screenlock("set", pin);
+			screenlock(true);
+		};
 
 	switch(action){
 		// 顯示
 		case true:
+			$sl.finish(); // 淡出中 is(":hidden") 仍為 false，先結束動畫再判斷
 			if($sl.is(":hidden")){
 				$(".menu,.catalog[data-mobile],.stickerbook").each(function(){
 					nav_toggle($(this), false);
@@ -4529,6 +4677,7 @@ function screenlock(action, para){
 
 		// 隱藏
 		case false:
+			$sl.finish();
 			if($sl.is(":visible")){
 				$sl.fadeOut("normal");
 				open_book(true);
@@ -4538,51 +4687,56 @@ function screenlock(action, para){
 
 		case "status":
 			return isset && hj_membership()[0];
-		break;
 
-		// 頁面載入
+		// 頁面載入 (para：PHP 帶入的雲端 Pin 碼)：App 鎖已開啟就不載入 Pin 碼 (之後停用 App 鎖，按「鎖」時 activate 會再向雲端查詢)
 		case "initialize":
-			var c = getcookie("hearty_screenlock");
-			// 明碼改 SHA256 Hash (2024/11 後刪除)
-			if(c.length==4){
-				c = sha_256(c);
-				setcookie("hearty_screenlock", c, 365);
-			}
-			// (2024/11 後刪除)
-
-			if(!!c && hj_membership()[0]){ // 暫存的 Cookie
-				screenlock("set", c);
-				screenlock(true);
-			}
-			else if(!!para){ // 向 Server 再次確認 (預防頁面快取咬住)
-				hj_update({
-					action: "screenlock_lookup"
-				}).then(function(r){
-					if(r["Status"]==1){
-						para = r["Values"]["pincode"];
-						if(para!==""){
-							screenlock("set", para);
-							screenlock(true);
-						}
-					}
-				}).fail(function(){
-					screenlock("set", para);
-					screenlock(true);
-				});
-			}
+			applock_status().then(function(r){
+				if(!r?.enabled) screenlock("initialize_pin", para);
+			});
 		break;
 
-		// 啟動畫面
+		case "initialize_pin": {
+			let c = hj_membership()[0] ? getcookie("hearty_screenlock") : "";
+			// 有 Cookie：立即鎖定，不等網路
+			if(c) lock(c);
+			// 沒有 Cookie、頁面載入時帳號也沒有 Pin 碼：不查詢 (多數用戶沒有 Pin 碼)
+			else if(!para) break;
+			// 以雲端為準：預防頁面快取咬住、其他裝置變更或移除 Pin 碼
+			screenlock_lookup().then(function(r){
+				if(r.online){
+					// 已用 Cookie 鎖定：只更新 Pin 碼，不重新顯示 (用戶可能已在查詢回來前解鎖)
+					if(r.pin) c ? screenlock("set", r.pin) : lock(r.pin);
+					else if(c) clear();
+				}
+				// 離線、沒有 Cookie：用頁面載入時的 Pin 碼
+				else if(!c) lock(para);
+			});
+		}
+		break;
+
+		// 選單「鎖」：App 鎖已開啟就立即鎖定；頁面上已有 Pin 碼就鎖定
+		// 頁面上沒有 Pin 碼 (頁面載入時 App 鎖開著而沒載入、其他裝置剛設定) 先向雲端查詢，有就直接鎖定，不可請用戶重設而蓋掉帳號的 Pin 碼；
+		// 帳號沒有 Pin 碼才詢問設置：可使用 App 鎖的裝置先詢問改用 App 鎖，按「否」再詢問設置 Pin 碼
 		case "activate":
-			if(isset){
-				screenlock(true);
-			}
-			else if(!isset){
-				alertify.set({labels: {ok: '<i class="fas fa-lock"></i> '+_h("e-lock-1"), cancel: _h("e-no-0")}, buttonReverse: false});
-				alertify.confirm('<i class="fal fa-lock"></i> '+_h("e-lock-0"), function(e){
-					if(e) screenlock(true);
+			applock_status().then(function(r){
+				if(r?.enabled) return applock_native("lock");
+				if(isset) return screenlock(true);
+				screenlock_lookup().then(function(l){
+					if(l.pin) lock(l.pin);
+					else if(r?.available) applock_offer("e-lock-8", r, function(){
+						screenlock("setup_confirm");
+					});
+					else screenlock("setup_confirm");
 				});
-			}
+			});
+		break;
+
+		// 詢問設置 Pin 碼：顯示鎖定畫面，輸入兩次後設置 (見 default)
+		case "setup_confirm":
+			alertify.set({labels: {ok: '<i class="fas fa-lock"></i> '+_h("e-lock-1"), cancel: _h("e-no-0")}, buttonReverse: false});
+			alertify.confirm('<i class="fal fa-lock"></i> '+_h("e-lock-0"), function(e){
+				if(e) screenlock(true);
+			});
 		break;
 
 		// 參數設置
@@ -4590,42 +4744,41 @@ function screenlock(action, para){
 			$sl.data({pincode: para || sha_256("0000")});
 		break;
 
-		// 取消設置
+		// 鎖定畫面的「停用螢幕鎖」：輸入 Pin 碼或溫度帳號密碼後停用；設置中則取消設置
 		case "unset":
 			if(isset){
 				alertify.set({labels: {ok: '<i class="fas fa-cut"></i> '+_h("e-lock-2"), cancel: _h("e-no-0")}, buttonReverse: false});
 				alertify.prompt('<i class="fal fa-lock-open"></i> '+_h("e-pincode-2"), function(e, entered_pincode){
-					if(e){
-						if(
-							sha_256(entered_pincode)==pincode || 
-							entered_pincode==pincode
-							){
-							screenlock("disable");
-						}
-						else{
-							hj_update({
-								action: "screenlock_unset", 
-								password: entered_pincode
-							}).then(function(r){
-								switch(r["Status"]){
-									case 0:
-										alertify.set({labels: {ok: '<i class="fas fa-hand-point-right"></i> '+_h("e-retry"), cancel: _h("e-lock-4")}, buttonReverse: false});
-										alertify.confirm('<i class="fal fa-flushed"></i> '+_h("e-pincode-4"), function(e){
-											if(e)
-												screenlock("unset");
-											else
-												msg('<i class="fal fa-info-circle"></i> '+_h("e-lock-5"), '<i class="fas fa-check-circle"></i> '+_h("e-ok-0"), function(){
-														signout();
-												});
-										});
-									break;
+					if(!e) return;
+					if(
+						sha_256(entered_pincode)==pincode || 
+						entered_pincode==pincode
+						){
+						screenlock("disable");
+					}
+					else{
+						hj_update({
+							action: "screenlock_unset", 
+							password: entered_pincode
+						}).then(function(r){
+							switch(r["Status"]){
+								case 0:
+									alertify.set({labels: {ok: '<i class="fas fa-hand-point-right"></i> '+_h("e-retry"), cancel: _h("e-lock-4")}, buttonReverse: false});
+									alertify.confirm('<i class="fal fa-flushed"></i> '+_h("e-pincode-4"), function(e){
+										if(e)
+											screenlock("unset");
+										else
+											msg('<i class="fal fa-info-circle"></i> '+_h("e-lock-5"), '<i class="fas fa-check-circle"></i> '+_h("e-ok-0"), function(){
+													signout();
+											});
+									});
+								break;
 
-									case 1:
-										screenlock("disable");
-									break;
-								}
-							});
-						}
+								case 1:
+									screenlock("disable");
+								break;
+							}
+						});
 					}
 				});
 
@@ -4641,17 +4794,15 @@ function screenlock(action, para){
 			}
 			else{
 				screenlock(false);
-				$sl.removeAttr("pincode");
-				// $pin.attr({title: "🔒 請輸入 Pin 碼"});
+				$sl.removeData("pincode_setup");
+				$pin.attr({title: "🔒 "+_h("e-pincode-0")});
 			}
 		break;
 
+		// 停用 (清除雲端 Pin 碼)
 		case "disable":
 			hj_update({action: "screenlock_setup", pincode: ""});
-			screenlock(false);
-			setcookie("hearty_screenlock", "", 1);
-			$sl.data({pincode: null});
-			$pin.attr({title: "🔒 "+_h("e-pincode-0")});
+			clear();
 			alertify.error('<i class="far fa-lock-open"></i> '+_h("e-lock-3"));
 
 			ga_evt_push("Screenlock", {
@@ -4661,14 +4812,13 @@ function screenlock(action, para){
 		break;
 
 		// 指針右移
-		case "next":
-			var $e = para[0], 
-				val = para[1];
+		case "next": {
+			let [$e, val] = para;
 			if(isNaN(val)){
 				$e.val(""); alert("🔒 "+_h("e-pincode-6"));
 			}
 			else if(val.length>0){
-				var $n = $e.nextAll("input:first");
+				let $n = $e.nextAll("input:first");
 				if($n.length>0){
 					$n[0]?.focus();
 				}
@@ -4677,11 +4827,12 @@ function screenlock(action, para){
 					$e[0]?.blur();
 				}
 			}
+		}
 		break;
 
 		// 解鎖 & 新設置
-		default:
-			var pin = "";
+		default: {
+			let pin = "";
 			$sl.find("input").each(function(){pin+=$(this).val()}).val("");
 
 			// 解鎖
@@ -4690,54 +4841,51 @@ function screenlock(action, para){
 					sha_256(pin)==pincode || 
 					pin==pincode // 向下相容明碼
 				){
-					screenlock(false); screenlock("activate");
+					screenlock(false);
 					$pin.attr({title: "🔒 "+_h("e-pincode-0")});
+					applock_suggest();
 					return;
 				}
 				// 不正確
-				else{
-					$pin.attr({title: "🔒 "+_h("e-pincode-3")});
-					shake($pin);
-					hj_vibrate(30);
-				}
+				$pin.attr({title: "🔒 "+_h("e-pincode-3")});
+				shake($pin);
+				hj_vibrate(30);
 			}
-			// 新設置
+			// 新設置：第一次輸入
+			else if($sl.data("pincode_setup")==null){
+				$sl.data({pincode_setup: pin});
+				$pin.attr({title: "🔒 "+_h("e-pincode-1")});
+			}
+			// 新設置：兩次一致
+			else if(pin==$sl.data("pincode_setup")){
+				hj_update({
+					action: "screenlock_setup", 
+					pincode: pin
+				});
+
+				let pin_hashed = sha_256(pin);
+				setcookie("hearty_screenlock", pin_hashed, 365);
+				$sl.data({pincode: pin_hashed}).removeData("pincode_setup");
+				$pin.attr({title: "🔒 "+_h("e-pincode-0")});
+				screenlock(false);
+				alert("🔒 "+_h("e-pincode-7", {
+					$pin: pin
+				}));
+
+				ga_evt_push("Screenlock", {
+					event_category: "Screenlock", 
+					event_label: "Setup"
+				});
+			}
+			// Pin 碼兩次不一致
 			else{
-				if($sl.attr("pincode")==null){
-					$sl.attr({pincode: pin});
-					$pin.attr({title: "🔒 "+_h("e-pincode-1")});
-				}
-				else{
-					if(pin==$sl.attr("pincode")){
-						hj_update({
-							action: "screenlock_setup", 
-							pincode: pin
-						});
-
-						var pin_hashed = sha_256(pin);
-						setcookie("hearty_screenlock", pin_hashed, 365);
-						$sl.data({pincode: pin_hashed}).attr({pincode: null});
-						$pin.attr({title: _h("e-pincode-0")});
-						screenlock(false);
-						alert("🔒 "+_h("e-pincode-7", {
-							$pin: pin
-						}));
-
-						ga_evt_push("Screenlock", {
-							event_category: "Screenlock", 
-							event_label: "Setup"
-						});
-					}
-					// Pin 碼兩次不正確
-					else{
-						$sl.attr({pincode: null});
-						$pin.attr({title: "🔒 "+_h("e-pincode-5")});
-						shake($pin);
-						hj_vibrate(30);
-					}
-				}
+				$sl.removeData("pincode_setup");
+				$pin.attr({title: "🔒 "+_h("e-pincode-5")});
+				shake($pin);
+				hj_vibrate(30);
 			}
 			$sl.find("input:first")[0]?.focus();
+		}
 	}
 }
 
@@ -5046,24 +5194,40 @@ function price_selector(pkg_id){
 
 // 取得 Google Play 內購當地價格
 function pricing_giap(){
-	if(!check_hjapp("Android") || 
-		typeof hj_IapInterface=='undefined' || 
-		typeof hj_IapInterface.getIapPrice!='function'
+	// Android App 以 WebMessageListener 注入 hj_IapInterface（僅 hearty.me 網域）；舊版 App 無 postMessage，自動略過
+	if(!check_hjapp("Android") ||
+		typeof hj_IapInterface=='undefined' ||
+		typeof hj_IapInterface.postMessage!='function'
 	) return;
 
 	try{
-		let plan_id = "sub-1m", // base_plan
-			g = JSON.parse(hj_IapInterface.getIapPrice(plan_id)), 
-			price = parseFloat((g.amount_micros/1000000)||'');
+		let product_id = "hearty_vip", // 與結帳 wv?r=iap 的 product_id 一致；App 不再預設
+			plan_id = "sub-1m", // base_plan
+			req_id = "giap_"+Date.now();
 
-		$(".price_unit[data-giap]").text(price.toString()).attr({"data-cur": g.currency||""});
+		hj_IapInterface.onmessage = function(e){
+			try{
+				let g = JSON.parse(e.data);
+				if(g.id!=req_id || g.error) return;
 
-		/* App 端回傳：
+				let price = parseFloat((g.amount_micros/1000000)||'');
+				if(isNaN(price)) return;
+				$(".price_unit[data-giap]").text(price.toString()).attr({"data-cur": g.currency||""});
+			}
+			catch(err){}
+		};
+		hj_IapInterface.postMessage(JSON.stringify({
+			command: "getIapPrice", product_id: product_id, plan_id: plan_id, id: req_id
+		}));
+
+		/* App 端回傳（非同步，經 onmessage）：
 		{
+			"id": "giap_...", // 對應請求 id
 			"price": "$100.00", // 含符號的貨幣格式，但有小數點
 			"currency": "TWD", // 幣值
 			"amount_micros": 99000000 // 微單位數值
 		}
+		失敗：{"id": "giap_...", "error": "billing_not_ready|query_failed|product_not_found|no_pricing_info|unsupported_type"}
 		*/
 	}
 	catch(e){}

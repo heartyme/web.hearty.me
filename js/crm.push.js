@@ -91,14 +91,15 @@ function get_recipients(){
 					});
 				});
 
-				$recipients.empty().append(items).slideDown("fast", function(){
+				// finish()：先執行 empty_recipients() 排隊中的 empty()，避免蓋掉剛載入的名單
+				$recipients.finish().empty().append(items).slideDown("fast", function(){
 					$(window).scrollTop($recipients.get(0)?.offsetTop-50);
 				});
 			break;
 			}
 
 			case 2:
-				$recipients.show();
+				$recipients.finish().show(); // finish()：查詢比 slideUp 快時，避免收合結束後又被隱藏
 				msg('<i class="far fa-exclamation-triangle"></i> 資料漏填，或未選任何裝置');
 			break;
 		}
@@ -117,7 +118,8 @@ function get_push_template(){
 			title: val("title", ""),
 			body: val("body", ""),
 			url: val("url", "https://hearty.me"),
-			tag: val("tag", "hj-default")
+			tag: val("tag", "hj-default"),
+			ios_badge: $push.find("[data-ios_badge]").prop("checked") ? 1 : 0
 		};
 
 	if(template.title.length<2 || template.body.length<4){

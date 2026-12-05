@@ -209,7 +209,8 @@ function get_recipients(){
 	}).then(function(r){
 		switch(r["Status"]){
 			case 1:
-				$recipients.html(
+				// finish()：先執行 empty_recipients() 排隊中的 empty()，避免蓋掉剛載入的名單
+				$recipients.finish().html(
 					r["Values"].map(function(u){
 						let sent_today = parseInt(u["sent_today"]),
 							email_verified = parseInt(u["email_verified"]);
@@ -232,7 +233,7 @@ function get_recipients(){
 			break;
 
 			case 2:
-				$recipients.show();
+				$recipients.finish().show(); // finish()：查詢比 slideUp 快時，避免收合結束後又被隱藏
 				msg(ICON_WARN+"有資料漏填");
 			break;
 

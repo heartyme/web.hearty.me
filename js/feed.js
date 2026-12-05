@@ -148,7 +148,7 @@ function hj_feed_history_init(){
 				});
 			}
 			else{
-				$s.show();
+				$s.finish().show(); // finish()：清掉尚未執行的延遲隱藏，避免顯示後又被隱藏
 			}
 			push();
 		}
@@ -218,7 +218,8 @@ function read_post(d){
 		$(".page .illustration").hide();
 
 		// 在手機上，關閉動畫 (避免緩慢)
-		if(on_mobile) $s.show().scrollTop(0);
+		// finish()：返回後 500ms 內再開日記時，清掉排隊中的延遲隱藏，避免內容顯示後又被隱藏
+		if(on_mobile) $s.finish().show().scrollTop(0);
 		else $s.slideDown("fast", function(){
 			$(this).scrollTop(0);
 		});

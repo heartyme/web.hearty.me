@@ -106,12 +106,14 @@ body.loading::after{
 		top: 0;
 		pointer-events: auto;
 	}
+	/* for iPhone Duo：App WebView 左右滿版，內螢幕橫向時左右 safe area 不為 0，
+	   避開圓角／側邊鏡頭區域，否則左上角主選單點擊無反應（一般 iPhone 直向為 0，不受影響） */
 	.mh-head .left{
-		left: 0;
+		left: env(safe-area-inset-left, 0);
 		border-radius: 0 0 .6em 0;
 	}
 	.mh-head .right{
-		right: 0;
+		right: env(safe-area-inset-right, 0);
 		border-radius: 0 0 0 .6em;
 	}
 	.mh-head .left div,

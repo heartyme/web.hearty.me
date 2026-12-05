@@ -40,7 +40,7 @@ function forceDownload(url, filename){
 			$("<a>", {
 				href: (window.URL || window.webkitURL).createObjectURL(b), 
 				download: filename
-			}).get(0).click();
+			}).get(0)?.click();
 		});
 	});
 

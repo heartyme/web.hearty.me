@@ -29,6 +29,9 @@ function account_init(){
 
 	birthday_init();
 	uploader_init();
+	applock_init();
+	passkey_init();
+	reminder_init();
 	account_area_calc();
 	account_stats();
 	language_edit();
@@ -355,7 +358,8 @@ function nickname_edit(changed){
 
 	let $n = $("#nickname"),
 		n = $n.val().trim();
-	profile_update("nickname", n, function(){
+	profile_update("nickname", n, function(r){
+		passkey_user_signal(r);
 		alertify.success('<i class="far fa-user"></i> '+_h("a-nickname_edited", {$n: n}));
 		$n.attr({placeholder: n});
 		$btn.fadeOut();
@@ -379,7 +383,8 @@ function email_edit(email){
 			alertify.confirm(_h("a-email_confirm", {$email: email_new}), function(e){
 				if(!e) return;
 
-				profile_update("email", email_new, function(){
+				profile_update("email", email_new, function(r){
+					passkey_user_signal(r);
 					email_verification();
 					$("[data-email-verify]").attr("data-email-verify", 0)
 						.find("[data-email]").attr("data-email", email_new);
@@ -485,6 +490,53 @@ function newsletter(optin){
 	profile_update("newsletter", optin, function(){
 		alertify.success('<i class="fal fa-mailbox"></i> '+_h("a-newsletter_edited"));
 	});
+}
+
+// 本機每日提醒（雙平台本機每日提醒.md）：App 收到 /wv?r=reminder 後自行排程，不經伺服器
+// 支援的 App 版本會顯示 #reminder 列（第一階段由 account.php 自行隱藏）
+const REMINDER_BUCKET = "hearty_app_reminder",
+	REMINDER_TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
+// App 2.611.41 起支援
+function reminder_supported(){
+	return !!check_hjapp() && hj_version_gte(hj_app_version(), "2.611.41");
+}
+function reminder_init(){
+	if(!reminder_supported()) return;
+	let r = reminder_load();
+	$("#reminder_on").prop("checked", r.on);
+	$("#reminder_time").val(r.time);
+	$("#reminder").show();
+}
+	// 設定存在本機（localStorage: hearty_app_reminder = {on, time}），提醒屬於這台裝置
+	function reminder_load(){
+		let r = {};
+		try{
+			r = JSON.parse(localStorage.getItem(REMINDER_BUCKET)) || {};
+		}
+		catch(e){}
+		return {
+			on: !!r.on,
+			time: REMINDER_TIME.test(r.time) ? r.time : "21:30"
+		};
+	}
+	function reminder_save(r){
+		try{
+			localStorage.setItem(REMINDER_BUCKET, JSON.stringify(r));
+		}
+		catch(e){}
+	}
+// 勾選、取消勾選或修改時間
+function reminder_edit(){
+	let on = $("#reminder_on").prop("checked"),
+		time = $("#reminder_time").val();
+	if(!REMINDER_TIME.test(time)) return;
+	let prev = reminder_load();
+	reminder_save({on: on, time: time});
+	// 未開啟時只改時間：先記住，開啟時才通知 App
+	if(!on && !prev.on) return;
+	ga_profile("Reminder");
+	if(on) alertify.success('<i class="fal fa-bell"></i> '+_h("a-reminder_set", {"%t": time}));
+	location.assign("//hearty.me/wv?r=reminder&"+(on ? "time="+time : "off"));
 }
 
 function phone_verification($e){
@@ -614,6 +666,7 @@ function username_details(){
 
 				msg('<i class="fal fa-check-circle"></i> '+_h("a-id_edited", {$id: new_username}), '<i class="fas fa-door-open"></i> '+_h("a-id_signout"), signout);
 				setcookie("hearty_account", new_username, 90);
+				passkey_user_signal(r);
 
 				// 同步更新至療癒商城
 				sync_wp_user({username: new_username});
@@ -932,7 +985,7 @@ function signin_history(){
 			}
 
 			return $("<tr>").append(
-				$("<td>", {text: _h("a-auth_log-1", {$device: d["device"]||"", $browser: d["browser"]||""})}),
+				$("<td>", {text: _h("a-auth_log-1", {$device: d["device"]||"", $browser: d["browser"]||""})+(d["method"]==1 ? " · Passkey" : "")}),
 				$("<td>", {text: d["ip"]||"", class: "desktop tablet"}),
 				$("<td>", {html: cc, class: "desktop"}),
 				$("<td>", {text: date_format(d["created"], true)})
@@ -1100,4 +1153,245 @@ function hj_preview(o, url){
 		$("body").css({"overflow-y": "auto", "touch-action": "auto"});
 		$i.off("load").addClass("loading");
 	}
+}
+
+// Passkey 管理 (plans/passkey-web.md)：查看、新增、改名、刪除
+var passkey_data = {};
+// App 生物辨識鎖：App 注入 hj_AppLockInterface 且支援 canLock 才顯示 #applock 列 (舊版 App、網頁、macOS App 不顯示)
+// 橋接 (applock_native / applock_status) 在 common.js；設定入口只在此 (日記頁只負責鎖定，需要設定時以 ?applock=1 導來)
+// 設定以 App 為準 (屬於這台裝置)，不存網頁端
+function applock_init(){
+	applock_status().then(function(r){
+		// 沒有 App 鎖、裝置未設定螢幕鎖定、也未開啟：不顯示
+		if(!(r?.available || r?.enabled)) return;
+		applock_render(r);
+		let $a = $("#applock").show();
+		// 從日記頁導來：捲到此列並閃一下
+		if(getUrlPara("applock")){
+			$("html,body").animate({scrollTop: Math.max(0, $a.offset().top-120)}, 400, function(){
+				$a.fadeTo(200, .3).fadeTo(200, 1).fadeTo(200, .3).fadeTo(200, 1);
+			});
+		}
+	});
+}
+	// 勾選狀態一律以 App 回覆為準；說明文字依解鎖方式 (Face ID、Touch ID、指紋或臉部、裝置密碼)
+	function applock_render(r){
+		let t = applock_type_name(r);
+		$("#applock_on").prop("checked", !!r.enabled);
+		$("[data-applock-label]").text(t ? _h("a-applock-1", {"%t": t}) : _h("a-applock-0"));
+	}
+// 勾選：App 先驗證，通過才開啟；取消勾選：直接關閉
+function applock_edit(el){
+	if(applock_edit.busy){
+		el.checked = !el.checked;
+		return;
+	}
+	let on = el.checked;
+	applock_edit.busy = true;
+	applock_native(on ? "enable" : "disable").then(function(r){
+		applock_render(r);
+		if(r.ok){
+			ga_profile("AppLock");
+			alertify.success('<i class="far fa-'+(r.enabled ? "lock" : "lock-open")+'"></i> '+_h("a-applock-"+(r.enabled ? 2 : 3)));
+			applock_pincode_check(r.enabled);
+		}
+		else if(r.error=="NotAvailable") msg('<i class="far fa-info-circle"></i> '+_h("a-applock-4"));
+		// 取消 (Cancelled) 不提示，勾選已回復
+		else if(r.error!="Cancelled") msg();
+	}).finally(function(){
+		applock_edit.busy = false;
+	});
+}
+	// 帳號仍有螢幕鎖 Pin 碼 (跟著帳號走，網頁與其他裝置都會上鎖)：
+	// 開啟後詢問是否一併移除；關閉後提示這台裝置的日記頁將改回使用 Pin 碼
+	function applock_pincode_check(enabled){
+		hj_update({action: "screenlock_lookup"}).then(function(r){
+			if(r["Status"]!=1 || !r["Values"]["pincode"]) return;
+			if(enabled){
+				alertify.set({labels: {ok: '<i class="fas fa-cut"></i> '+_h("a-applock-11"), cancel: _h("e-no-0")}, buttonReverse: false});
+				alertify.confirm('<i class="fal fa-lock"></i> '+_h("a-applock-10"), function(e){
+					if(!e) return;
+					hj_update({action: "screenlock_setup", pincode: ""}).then(function(r){
+						if(r["Status"]!=1) return msg();
+						setcookie("hearty_screenlock", "", 1);
+						alertify.error('<i class="far fa-lock-open"></i> '+_h("e-lock-3"));
+						ga_evt_push("Screenlock", {
+							event_category: "Screenlock", 
+							event_label: "Clear"
+						});
+					});
+				});
+			}
+			else{
+				msg('<i class="far fa-info-circle"></i> '+_h("a-applock-12"));
+			}
+		});
+	}
+
+function passkey_init(){
+	$("[data-passkey-add]").toggle(hj_passkey_supported());
+	passkey_render(window.passkeys_init);
+}
+	function passkey_render(d){
+		passkey_data = d || {};
+		let list = passkey_data.passkeys || [], 
+			$ul = $(".passkey_list").empty();
+
+		if(!list.length){
+			$ul.append($("<li>", {class: "passkey_empty"}).append(
+				$("<span>", {text: _h("a-passkey-2")}),
+				$("<small>", {text: _h("a-passkey-5")})
+			));
+		}
+
+		list.forEach(function(p){
+			let sync = p.backed_up ? ["fa-cloud", 13] : (p.backup_eligible ? ["fa-cloud-upload-alt", 15] : ["fa-lock", 14]);
+			$ul.append($("<li>", {"data-passkey-id": p.passkey_id}).append(
+				$("<div>", {class: "passkey_name"}).append(
+					$("<span>", {text: p.name}),
+					$("<a>", {class: "far fa-pen", title: _h("a-passkey-6")}).on("click", function(){ passkey_rename(p.passkey_id, p.name); }),
+					$("<a>", {class: "far fa-trash-alt", title: _h("a-passkey-9")}).on("click", function(){ passkey_delete(p.passkey_id, p.name, !!p.current); })
+				),
+				$("<div>", {class: "passkey_meta"}).append([
+					p.provider ? $("<span>").append($("<i>", {class: p.provider_icon || "fal fa-key"}), $("<span>", {text: " "+p.provider})) : null,
+					$("<span>").append($("<i>", {class: "far "+sync[0]}), $("<span>", {text: " "+_h("a-passkey-"+sync[1])})),
+					p.current ? $("<span>", {class: "passkey_current", text: _h("a-passkey-16")}) : null
+				].filter(Boolean)),
+				$("<div>", {class: "passkey_meta"}).append(
+					$("<span>", {text: _h("a-passkey-17", {$date: date_format(p.created, true)})}),
+					$("<span>", {text: p.last_used ? _h("a-passkey-18", {$date: date_format(p.last_used, true)}) : _h("a-passkey-19")})
+				)
+			));
+		});
+	}
+	function passkey_reload(){
+		return Promise.resolve(hj_update({action: "passkey_list"})).then(function(r){
+			if(r["Status"]==1) passkey_render(r["Values"]);
+		});
+	}
+
+function passkey_add(){
+	if(passkey_add.busy) return;
+	let d = passkey_data, n = (d.passkeys || []).length;
+	if(n>=(d.max || 10)) return msg('<i class="far fa-info-circle"></i> '+_h("a-passkey-22"));
+
+	// 輸入目前密碼確認身分
+	alertify_labels('<i class="fas fa-check"></i> '+_h("a-passkey-25"), _h("a-no"));
+	alertify.prompt('<i class="far fa-key"></i> '+_h("a-passkey-20"), function(e, pwd){
+		if(e && pwd) passkey_register({password: pwd});
+	}, "");
+	alertify_input_custom({
+		type: "password",
+		autocomplete: "current-password",
+		maxlength: PWD_MAX
+	}, {
+		"letter-spacing": "2px"
+	});
+}
+	// 1: 成功; 3: 密碼錯誤; 4: 已達上限; 7: 失敗次數過多
+	function passkey_register(extra){
+		passkey_add.busy = true;
+		Promise.resolve(hj_update($.extend({action: "passkey_register_options"}, extra))).then(function(r){
+			switch(+r["Status"]){
+				case 1:
+					return hj_passkey_create(r["Values"]).then(function(cred){
+						return hj_update({
+							action: "passkey_register",
+							credential: JSON.stringify(cred),
+							app: +(!!check_hjapp() || check_hjpwa())
+						});
+					}).then(function(r2){
+						switch(+r2["Status"]){
+							case 1:
+								ga_evt_push("Passkey Add", {
+									event_category: "Profile Update",
+									event_label: "Passkey"
+								});
+								return passkey_reload().then(function(){
+									passkey_rename(r2["Values"]["passkey_id"], r2["Values"]["name"], true);
+								});
+
+							case 4: msg('<i class="far fa-info-circle"></i> '+_h("a-passkey-22")); break;
+							case 5: msg('<i class="far fa-info-circle"></i> '+_h("a-passkey-23")); break;
+							case 6: msg('<i class="far fa-clock"></i> '+_h("a-passkey-26")); break;
+							default: msg();
+						}
+					});
+
+				case 3:
+					msg('<i class="far fa-times-circle"></i> '+_h("a-passkey-21"), _h("a-retry"), passkey_add);
+				break;
+
+				case 4: msg('<i class="far fa-info-circle"></i> '+_h("a-passkey-22")); break;
+				case 7: msg('<i class="far fa-clock"></i> '+_h("a-passkey-27")); break;
+				default: msg();
+			}
+		}).catch(passkey_fail).finally(function(){
+			passkey_add.busy = false;
+		});
+	}
+	// 取消 (NotAllowedError/AbortError) 不提示；InvalidStateError：此裝置已建立過
+	function passkey_fail(e){
+		let n = e && e.name;
+		if(n=="NotAllowedError" || n=="AbortError") return;
+		if(n=="InvalidStateError") return msg('<i class="far fa-info-circle"></i> '+_h("a-passkey-23"));
+		msg();
+	}
+
+// 改名 (僅本站顯示用)；created: 剛建立完成
+function passkey_rename(id, name, created){
+	alertify_labels('<i class="fas fa-check"></i> '+_h("a-passkey-6"), _h("a-no"));
+	alertify.prompt((created ? '<i class="fas fa-check-circle"></i> '+_h("a-passkey-24")+"<br>" : "")+'<i class="far fa-pen"></i> '+_h("a-passkey-7"), function(e, v){
+		if(!e) return;
+		v = (v || "").trim();
+		if(!v || v.length>20){
+			msg('<i class="far fa-times-circle"></i> '+_h("a-passkey-8"), "", function(){ passkey_rename(id, name); });
+			return;
+		}
+		if(v==name) return;
+
+		hj_update({action: "passkey_rename", passkey_id: id, name: v}).then(function(r){
+			if(r["Status"]==1) passkey_reload();
+			else msg();
+		}).fail(function(){
+			msg();
+		});
+	}, name || "");
+	alertify_input_custom({maxlength: 20});
+}
+
+// 刪除：不登出已用它登入的裝置
+function passkey_delete(id, name, current){
+	let d = passkey_data, 
+		txt = _h("a-passkey-10", {$name: htmlspecialchars(name || "").replace(/\$/g, "$$$$")});
+	if(current) txt += "<br><br>"+_h("a-passkey-11");
+
+	alertify_labels('<i class="fas fa-trash-alt"></i> '+_h("a-passkey-9"), _h("a-no"));
+	alertify.confirm('<i class="far fa-exclamation-triangle"></i> '+txt, function(e){
+		if(!e) return;
+
+		hj_update({action: "passkey_delete", passkey_id: id}).then(function(r){
+			if(r["Status"]!=1) return msg();
+			let v = r["Values"];
+			passkey_render(v);
+			alertify.success('<i class="far fa-trash-alt"></i> '+_h("a-passkey-12"));
+			ga_evt_push("Passkey Remove", {
+				event_category: "Profile Update",
+				event_label: "Passkey"
+			});
+			if(v["user_handle"]) hj_passkey_signal("signalAllAcceptedCredentials", {rpId: v["rp_id"], userId: v["user_handle"], allAcceptedCredentialIds: v["credential_ids"]});
+		}).fail(function(){
+			msg();
+		});
+	});
+}
+
+function passkey_help(){
+	msg('<i class="far fa-fingerprint"></i> '+_h("a-passkey-4"));
+}
+
+// 變更 Hearty ID／暱稱／Email 後，請密碼管理器更新顯示名稱
+function passkey_user_signal(r){
+	let u = r && r["Values"] && r["Values"]["passkey_user"];
+	if(u) hj_passkey_signal("signalCurrentUserDetails", u);
 }

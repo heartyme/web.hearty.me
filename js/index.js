@@ -16,6 +16,9 @@ function home_init(){
 		// PWA
 		if(typeof a2hs_init=="function") a2hs_init();
 
+		// Passkey：不支援的環境移除按鈕 (須在 box() 之前)
+		passkey_init();
+
 		// 帳號記憶
 		var account = getcookie("hearty_account") || getUrlPara("account") || "";
 		if(!!account){
@@ -228,6 +231,7 @@ function signin(para){
 	// 登入成功 (登入、註冊後直接登入共用)：記憶帳號、事件追蹤並跳轉
 	function signin_success(val, account, para){
 		$("#signin").hide(); $(".loading-bars").show();
+		$(".passkey_signin").remove(); passkey_conditional(false);
 
 		// Cookie 記憶
 		setcookie("hearty_account", $("a.toggler").hasClass("off") ? "" : account, 90);
@@ -276,6 +280,106 @@ function signin(para){
 				authbox(true);
 			});
 		}
+	}
+
+// Passkey 登入 (plans/passkey-web.md)：不需先填 Hearty ID，以用戶在系統選單選擇的 Passkey 為準
+var passkey_state = {ctrl: null, timer: null, busy: false, hinted: false, box: ""};
+function passkey_init(){
+	if(!hj_passkey_supported()) $(".passkey_signin").remove();
+}
+function signin_passkey(para){
+	if(passkey_state.busy) return;
+	passkey_state.busy = true;
+	passkey_conditional(false);
+
+	Promise.resolve(hj_update({action: "passkey_signin_options"})).then(function(r){
+		if(r["Status"]!=1) throw new Error("passkey_signin_options");
+		return hj_passkey_get(r["Values"]);
+	}).then(function(cred){
+		return passkey_submit(cred, para);
+	}).catch(passkey_error).finally(function(){
+		passkey_state.busy = false;
+	});
+}
+	// 送出 assertion：1 成功; 2 Passkey 已移除; 3 停權; 6 逾時; 其他 失敗
+	function passkey_submit(cred, para){
+		return Promise.resolve(hj_update(auth_meta({
+			action: "passkey_signin",
+			credential: JSON.stringify(cred)
+		}))).then(function(r){
+			switch(+r["Status"]){
+				case 1:
+					ga_evt_push("Passkey Sign In", {
+						event_category: "Auth", 
+						event_label: "Passkey"
+					});
+					signin_success(r["Values"], r["Values"]["username"], para);
+				break;
+
+				case 2:
+					hj_passkey_signal("signalUnknownCredential", {rpId: location.hostname, credentialId: cred.id});
+					auth_error(_h("i-passkey-3"));
+				break;
+
+				case 3:
+					auth_error(_h("i-passkey-6"));
+				break;
+
+				case 6:
+					auth_error(_h("i-passkey-4"));
+				break;
+
+				default:
+					auth_error(_h("i-passkey-5"));
+			}
+		});
+	}
+	// 用戶取消或此裝置沒有 Passkey：不當成錯誤，每次開啟頁面最多提示一次
+	function passkey_error(e){
+		let n = e && e.name;
+		if(n=="AbortError") return;
+		if(n=="NotAllowedError"){
+			if(!passkey_state.hinted){
+				passkey_state.hinted = true;
+				toast(_h("i-passkey-2"));
+			}
+			return;
+		}
+		auth_error(_h("i-passkey-5"));
+	}
+	// 自動填入 (Conditional UI)：登入框顯示時啟動，切換到註冊／重設密碼、按下按鈕或登入成功時中止；challenge 逾時前重新取得
+	function passkey_conditional(on){
+		clearTimeout(passkey_state.timer);
+		if(passkey_state.ctrl){
+			passkey_state.ctrl.abort();
+			passkey_state.ctrl = null;
+		}
+		if(!on) return;
+
+		hj_passkey_conditional_available().then(function(ok){
+			// 僅在登入框開啟且為登入模式時取得 challenge (避免首頁訪客都產生 challenge)
+			if(!ok || passkey_state.busy || passkey_state.box!="signin" || !$(".passkey_signin").length || !$(".home_signin").is(":visible")) return;
+			return Promise.resolve(hj_update({action: "passkey_signin_options"})).then(function(r){
+				if(r["Status"]!=1 || passkey_state.ctrl) return;
+				let ctrl = passkey_state.ctrl = new AbortController();
+				passkey_state.timer = setTimeout(function(){
+					if(passkey_state.ctrl===ctrl) passkey_conditional(true);
+				}, Math.max(60, (r["Values"]["timeout"] || 300000)/1000-20)*1000);
+
+				return hj_passkey_get(r["Values"], ctrl.signal, true).then(function(cred){
+					if(passkey_state.ctrl!==ctrl) return;
+					clearTimeout(passkey_state.timer);
+					passkey_state.ctrl = null;
+					passkey_state.busy = true;
+					return passkey_submit(cred).finally(function(){
+						passkey_state.busy = false;
+					});
+				});
+			});
+		}).catch(function(e){
+			if(e && e.name=="NotAllowedError") return; // 自動填入選單關閉
+			if(e && e.name!="AbortError") console.warn(e);
+		});
 	}
 
 // 註冊
@@ -495,15 +599,14 @@ function authbox(on){
 	var $h = $(".home_signin"), 
 		$c = $(".content");
 	if(on){
-		$h.show(); $c.hide();
-		setTimeout(function(){
-			$h.fadeIn();
-		}, 200);
+		// finish()：避免淡出未完成時 show()，淡出結束後又被隱藏（原 setTimeout fadeIn 也會在快速關閉後把登入框再叫出來）
+		$h.finish().show(); $c.hide();
 		ts_init();
 	}
 	else{
 		$h.fadeOut(); $c.show();
 	}
+	passkey_conditional(on && passkey_state.box=="signin");
 	$("body").css("overflow-y", on ? "hidden" : "auto");
 }
 
@@ -596,6 +699,7 @@ function ts_init(){
 
 // 登入/註冊切換
 function box(toggle){
+	passkey_state.box = toggle;
 	var $a = $("#account"), 
 		$p = $("#password"), 
 		$sup = $(".signup"), 
@@ -611,7 +715,8 @@ function box(toggle){
 
 			toast(_h("i-box-3"));
 			$a.add($p).attr({onkeypress: "press_enter(event,'signup')"});
-			$sup.show(); $sin.add($res).hide("slide");
+			$sup.finish().show(); $sin.add($res).hide("slide"); // finish()：快速切換時，避免 hide("slide") 未完成就 show()，結束後又被隱藏
+			passkey_conditional(false);
 			password_show(!0);
 			if(!!$p.val().length) password2_show(!0);
 		break;
@@ -622,14 +727,16 @@ function box(toggle){
 
 			toast(_h("i-box-4"));
 			$a.add($p).attr({onkeypress: "press_enter(event,'signin')"});
-			$sup.add($res).hide("slide"); $sin.show();
+			$sup.add($res).hide("slide"); $sin.finish().show();
+			passkey_conditional(true);
 			password_show(!0); password2_show(!1);
 		break;
 
 		case "reset":
 			toast(_h("i-box-5"));
 			$a.attr({onkeypress: "press_enter(event,'hj_reset')"});
-			$sup.add($sin).hide("slide"); $res.show();
+			$sup.add($sin).hide("slide"); $res.finish().show();
+			passkey_conditional(false);
 			password_show(!1);
 		break;
 	}
@@ -666,7 +773,7 @@ function password_reveal($btn){
 
 function password_show(on, sec){
 	var $e = $("#password"+(sec==null ? "" : "2")).parent().parent();
-	if(on) $e.css({display: "table-row"});
+	if(on) $e.finish().css({display: "table-row"}); // finish()：避免 hide("slide") 未完成時顯示，結束後又被隱藏
 	else $e.hide("slide");
 }
 	function password2_show(on){
@@ -806,7 +913,7 @@ function soundtrack(on){
 
 		default:
 			$("body").css("overflow-y", "auto");
-			$c.show();
+			$c.finish().show(); // finish()：避免淡出未完成時 show()，淡出結束後又被隱藏
 			$t.fadeOut();
 		break;
 	}

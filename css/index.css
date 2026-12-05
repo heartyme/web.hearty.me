@@ -608,6 +608,32 @@ audio::-webkit-media-controls-timeline{
 .authform #captcha{
 	text-align: center;
 }
+/* Passkey (plans/passkey-web.md) */
+.authform .passkey_or{
+	display: flex;
+	align-items: center;
+	gap: .8em;
+	color: #999;
+	font-size: smaller;
+	margin: .6em 0;
+}
+	.authform .passkey_or::before,
+	.authform .passkey_or::after{
+		content: "";
+		flex: 1;
+		border-top: 1px dashed #ccc;
+	}
+.authform #signin_passkey{
+	display: block;
+	text-align: center;
+	white-space: nowrap;
+}
+	.authform #signin_passkey::before{
+		content: "\f577";
+		font-family: "Font Awesome 5 Pro";
+		font-weight: 400;
+		margin-right: .5em;
+	}
 .authform .toggle{
 	float: left;
 	color: #f16d6e;
