@@ -91,9 +91,9 @@ function signout(f){
 	["hearty_u", "hearty_id", "hearty_em", "hearty_screenlock"].forEach(k => setcookie(k, "", -1));
 	window.sessionStorage.clear();
 
-	// App 內：先解除推播與帳號的綁定並清網頁快取，再登出
+	// App 內：先解除推播與帳號的綁定並清網頁快取，再登出 (Windows 版 App 只清快取)
 	// 須延後 hj_href：它會先 window.stop()，同一時間送出的 wv 指令會被取消、App 收不到
-	if(/iOS|Android/i.test(check_hjapp())){
+	if(hj_native_app() || /Hearty_Windows\//.test(navigator.userAgent)){
 		location.assign("//hearty.me/wv?r=pushunregister&clearcache");
 		setTimeout(() => hj_href("signout"), 300);
 	}

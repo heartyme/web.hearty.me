@@ -715,6 +715,7 @@ function box(toggle){
 
 			toast(_h("i-box-3"));
 			$a.add($p).attr({onkeypress: "press_enter(event,'signup')"});
+			$p.attr({autocomplete: "new-password"}); // 密碼管理器：註冊時建議強密碼
 			$sup.finish().show(); $sin.add($res).hide("slide"); // finish()：快速切換時，避免 hide("slide") 未完成就 show()，結束後又被隱藏
 			passkey_conditional(false);
 			password_show(!0);
@@ -727,6 +728,7 @@ function box(toggle){
 
 			toast(_h("i-box-4"));
 			$a.add($p).attr({onkeypress: "press_enter(event,'signin')"});
+			$p.attr({autocomplete: "current-password"}); // 密碼管理器：登入時自動填入
 			$sup.add($res).hide("slide"); $sin.finish().show();
 			passkey_conditional(true);
 			password_show(!0); password2_show(!1);

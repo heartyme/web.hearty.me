@@ -203,6 +203,6 @@ function read_post(post_id){
 	if(!(post_id>0)) return hj_href("account");
 
 	let u = hj_username+"/"+post_id;
-	if(/iOS|Android/i.test(check_hjapp())) window.open(location.origin+"/"+u, "_blank");
+	if(hj_native_app()) window.open(location.origin+"/"+u, "_blank");
 	else hj_href(u);
 }

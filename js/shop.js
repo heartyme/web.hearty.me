@@ -25,7 +25,7 @@ function bill_reload(){
 function bill_share(){
 	let url = location.href.replace(location.host, "hearty.app");
 
-	if(/iOS|Android/i.test(check_hjapp())){
+	if(hj_native_app()){
 		location.assign(
 			"//hearty.me/wv?s="+encodeURIComponent(url.replace(/(^\w+:|^)\/\//, ""))
 		);

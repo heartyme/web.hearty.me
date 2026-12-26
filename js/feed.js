@@ -306,7 +306,7 @@ function profile_popup(username, nickname, profile_image, gender, post_id){
 function feed_share_this(username, post_id){
 	const url = "https://o.hearty.me/"+username+"/"+post_id+"?st="+encodeURIComponent($(".story h2").attr("title")||"");
 
-	if(/iOS|Android/i.test(check_hjapp())){
+	if(hj_native_app()){
 		location.assign("//hearty.me/wv?s="+encodeURIComponent(url.replace(/(^\w+:|^)\/\//, "")));
 	}
 	else if(is_touch_device() && "share" in navigator){

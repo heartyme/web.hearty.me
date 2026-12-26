@@ -72,6 +72,14 @@ function check_hjapp(app){
 	return app==null ? a : app==a;
 }
 
+// 具原生橋接 (wv? 指令、推播、分享) 的 App：iOS、Android，以及 Mac Catalyst 版 macOS App (>= 2.612，與 iOS 共用版號)；
+// 舊版 macOS App (2.0.x／2.1.x) 沒有橋接，不算
+function hj_native_app(){
+	let app = check_hjapp();
+	if(app=="iOS" || app=="Android") return true;
+	return app=="macOS" && hj_version_gte(hj_app_version(), "2.612");
+}
+
 // PWA, including: chromeless shortcuts & UWP on Microsoft Store
 function check_hjpwa(){
 	return matchMedia("(display-mode:standalone)").matches;
@@ -932,6 +940,25 @@ function get_app(os, cp){
 
 // FCM
 var HJ_FCM_VAPID_KEY = "BJGwjWY6MviBp3gKYq8yjJ7LQT-TUBfWphAMmq3biKDqINUv1s6l_qkvyEqF27ox3sxOoJCO_B7VDFS2qtYqozk";
+// 推播改以 Firebase Installation ID（FID）註冊：compat SDK 沒有 register()，messaging 改用 modular SDK（版本與 compat 一致）。
+// 另建 modular app（與 compat 為不同 registry，沿用預設名稱與同一份設定，FID 與 compat 共用 IndexedDB 的同一筆 installation）
+// localStorage：HJ_FCM_MIGRATED 舊 token 遷移狀態；HJ_FCM_UPLOADED 最近一次成功上傳的「FID|帳號|週期」，每 HJ_FCM_REUPLOAD 重傳一次
+var HJ_FCM_SDK = "https://www.gstatic.com/firebasejs/13.2.0/", hj_fcm_promise,
+	HJ_FCM_MIGRATED = "hearty_fcm_fid", HJ_FCM_UPLOADED = "hearty_fcm_uploaded", HJ_FCM_REUPLOAD = 7*24*60*60*1000;
+function hj_fcm_messaging(){
+	if(!hj_fcm_promise){
+		hj_fcm_promise = Promise.all([
+			import(HJ_FCM_SDK+"firebase-app.js"), 
+			import(HJ_FCM_SDK+"firebase-messaging.js")
+		]).then(([fa, fm]) => {
+			let apps = fa.getApps(), app = apps.length ? apps[0] : fa.initializeApp(firebase.app().options);
+			return {fm: fm, m: fm.getMessaging(app)};
+		});
+		// 載入失敗（網路中斷）時下次重試
+		hj_fcm_promise.catch(() => {hj_fcm_promise = null;});
+	}
+	return hj_fcm_promise;
+}
 function hj_firebase_init(){
 	if(!!window.firebase){
 		firebase.initializeApp({
@@ -945,17 +972,19 @@ function hj_firebase_init(){
 			measurementId: "G-TY63VJYXKY"
 		});
 
-		if(!check_hjapp() && firebase.messaging.isSupported()){
-			let m = firebase.messaging();
-			m.onMessage((payload) => {
-				let d = payload["data"];
-				new Notification(d["title"], {
-					body: d["body"], 
-					icon: d["badge"]
+		// 已授權通知才載入 messaging（未授權時前景也無法顯示通知）
+		if(!check_hjapp() && firebase.messaging.isSupported() && !!window.Notification && Notification.permission=="granted"){
+			hj_fcm_messaging().then(({fm, m}) => {
+				fm.onMessage(m, (payload) => {
+					let d = payload["data"];
+					new Notification(d["title"], {
+						body: d["body"], 
+						icon: d["badge"]
+					});
 				});
-			});
+			}).catch(() => {});
 
-			if(!!window.Notification && Notification.permission=="granted") hj_fcm_init();
+			hj_fcm_init();
 		}
 
 		// Firebase Analytics for Web
@@ -967,7 +996,7 @@ function hj_firebase_init(){
 	}
 }
 
-// Android App：是否該再次呼叫 /wv?r=pushnotification（localStorage: hearty_app_push = {u: 帳號, t: 時間戳}，2 天）
+// App（iOS、Android）：是否該再次呼叫 /wv?r=pushnotification（localStorage: hearty_app_push = {u: 帳號, t: 時間戳}，2 天）
 function hj_app_push_due(){
 	const bucket = "hearty_app_push", interval = 2*24*60*60*1000, now = Date.now(), u = window.hj_username || "";
 	try{
@@ -979,14 +1008,14 @@ function hj_app_push_due(){
 	return true;
 }
 
-// force：使用者主動同意開啟通知時傳 true，不受 Android App 的詢問頻率限制
+// force：使用者主動同意開啟通知時傳 true，不受 App 的詢問頻率限制
 function hj_fcm_init(onfinish, force){
 	onfinish = onfinish || function(){};
 
-	if(/iOS|Android/i.test(check_hjapp())){
-		// Android App 每次收到都會照實詢問通知權限（未授權時跳系統對話框或引導至設定），由網頁端避免重複打擾：
-		// 自動觸發（如每次打開通知面板）時，同一帳號 2 天內只呼叫一次；換帳號時照常呼叫，以重新綁定 FCM token
-		if(check_hjapp("Android") && !force && !hj_app_push_due()){
+	if(hj_native_app()){
+		// App 每次收到都會照實詢問通知權限（未授權或通知被關閉時跳系統對話框或引導至設定），由網頁端避免重複打擾：
+		// 自動觸發（如每次打開通知面板）時，同一帳號 2 天內只呼叫一次；換帳號時照常呼叫，以重新綁定推播
+		if(!force && !hj_app_push_due()){
 			onfinish();
 			return;
 		}
@@ -998,20 +1027,7 @@ function hj_fcm_init(onfinish, force){
 		Notification.requestPermission().then((permission) => {
 			switch(permission){
 				case "granted":
-					let m = firebase.messaging();
-					m.getToken({vapidKey: HJ_FCM_VAPID_KEY}).then((currentToken) => {
-						if(currentToken){
-							hj_fcm_register(currentToken, onfinish);
-						}
-						else{
-							onfinish();
-							// console.warn("No Instance ID token available. Request permission to generate one");
-						}
-					}).catch((e) => {
-						onfinish();
-						// console.warn("Error occurred while retrieving token. ", e);
-					});
-					// Token 更新由 SDK 於 getToken() 時自動處理（v9+ 已移除 onTokenRefresh）
+					hj_fcm_fid_register(onfinish);
 				break;
 
 				case "denied":
@@ -1055,12 +1071,78 @@ function hj_fcm_init(onfinish, force){
 		onfinish();
 	}
 }
-	function hj_fcm_register(fcmtoken, onfinish){
-		console.log("FCMtoken: "+fcmtoken);
+	// 以 FID 向 FCM 註冊並上傳（FID 輪替由 SDK 於 register() 時處理，經 onRegistered 送來）
+	function hj_fcm_fid_register(onfinish){
+		let finished = false, timer, finish = function(){
+			if(finished) return;
+			finished = true;
+			clearTimeout(timer);
+			onfinish();
+		};
+		// onRegistered 遲遲未回呼時不卡住呼叫端
+		timer = setTimeout(finish, 8000);
+		hj_fcm_legacy_token().then((old_token) => {
+			return hj_fcm_messaging().then(({fm, m}) => {
+				let uploaded = false, unsubscribe = fm.onRegistered(m, (fid) => {
+					if(uploaded || !fid) return;
+					uploaded = true;
+					unsubscribe();
+					// 同一 FID、同一帳號 7 天內上傳過且沒有舊 token 要作廢：不重傳（每次載入頁面都會觸發）
+					if(!old_token && hj_fcm_ls(HJ_FCM_UPLOADED)==fid+"|"+(window.hj_username || "")+"|"+Math.floor(Date.now()/HJ_FCM_REUPLOAD)){
+						finish();
+						return;
+					}
+					hj_fcm_register(fid, old_token, finish);
+				});
+				return fm.register(m, {vapidKey: HJ_FCM_VAPID_KEY});
+			});
+		}).catch(finish);
+	}
+
+	// localStorage 讀寫（無痕模式等無法使用時回傳 null、不寫入）
+	function hj_fcm_ls(key, value){
+		try{
+			if(value===undefined) return localStorage.getItem(key);
+			localStorage.setItem(key, value);
+		}
+		catch(e){}
+		return null;
+	}
+
+	// 改用 FID 前的 FCM token：第一次遷移時取出後 deleteToken() 在 FCM 端作廢（topic 與個別推播都不會重複），
+	// 並交給伺服器（old_fcmtoken）標記 revoked。HJ_FCM_MIGRATED 為 "1" 表示已完成，其他值為已在 FCM 端作廢、
+	// 但伺服器還沒確認的舊 token（上傳成功才改成 "1"）；取不到 token（離線等）時不記錄，下次重試
+	function hj_fcm_legacy_token(){
+		let state = hj_fcm_ls(HJ_FCM_MIGRATED);
+		if(state) return Promise.resolve(state==="1" ? "" : state);
+		let m = firebase.messaging();
+		return m.getToken({vapidKey: HJ_FCM_VAPID_KEY}).then((token) => {
+			if(!token){
+				hj_fcm_ls(HJ_FCM_MIGRATED, "1");
+				return "";
+			}
+			// 作廢失敗時不記錄：伺服器仍會標記 revoked，下次再試 deleteToken()
+			return m.deleteToken().then(() => {
+				hj_fcm_ls(HJ_FCM_MIGRATED, token);
+				return token;
+			}, () => token);
+		}).catch(() => "");
+	}
+
+	function hj_fcm_register(fid, old_token, onfinish){
+		console.log("FCM FID: "+fid);
+		let key = fid+"|"+(window.hj_username || "")+"|"+Math.floor(Date.now()/HJ_FCM_REUPLOAD);
 		return hj_update({
-			action: "fcm_register", 
-			fcmtoken: fcmtoken, 
+			action: "fcm_register",
+			fcmtoken: fid,
+			type: "fid",
+			old_fcmtoken: old_token || "",
 			on_mobile: +is_touch_device()
+		}).done((r) => {
+			// 伺服器一律回 HTTP 200，寫入失敗時回 {"Status":0}：要 Status 為 1 才記錄（失敗時下次載入頁面重傳）
+			if(!r || r.Status!=1) return;
+			hj_fcm_ls(HJ_FCM_UPLOADED, key);
+			if(old_token && hj_fcm_ls(HJ_FCM_MIGRATED)===old_token) hj_fcm_ls(HJ_FCM_MIGRATED, "1");
 		}).then(onfinish).fail(onfinish);
 	}
 
@@ -1199,9 +1281,9 @@ if(navigator.permissions && navigator.permissions.query && navigator.geolocation
 	}).catch($.noop);
 
 // Passkey (plans/passkey-web.md)：登入頁、帳號頁共用；App 原生橋接也集中在這裡
-// 手機 App 版號 (Hearty_iOS/2.5.11.8.1)，非 App 回傳空字串
+// App 版號 (Hearty_iOS/2.5.11.8.1、Hearty_macOS/2.612.25.1、官網 dmg 版 Hearty_macOS_dmg/2.612.25.1)，非 App 回傳空字串
 function hj_app_version(){
-	let m = (navigator.userAgent || "").match(/Hearty_(?:iOS|Android)\/([\d.]+)/);
+	let m = (navigator.userAgent || "").match(/Hearty_(?:iOS|Android|macOS(?:_dmg)?)\/([\d.]+)/);
 	return m ? m[1] : "";
 }
 // 版號逐段比較數字 (2.5.11.8.1 < 2.6 <= 2.6.0.1 < 2.10)
@@ -1220,11 +1302,8 @@ function hj_passkey_bridge(){
 	if(a && typeof a.postMessage=="function") return a;
 	return (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.hj_PasskeyInterface) || null;
 }
-// 是否可使用 Passkey：手機 App 須 >= 2.611.15 (版號格式 2.YMM.DD；2.611.15 起內建 Passkey 橋接)；macOS App 暫不支援
+// 是否可使用 Passkey：所有 App 皆已強制更新為內建 Passkey 橋接，不分平台與版本
 function hj_passkey_supported(){
-	let app = check_hjapp();
-	if(app=="macOS") return false;
-	if(app && !hj_version_gte(hj_app_version(), "2.611.15")) return false;
 	return !!hj_passkey_bridge() || !!window.PublicKeyCredential;
 }
 // 支援自動填入 (Conditional UI)：瀏覽器與 App 皆由 isConditionalMediationAvailable() 判斷
@@ -1377,7 +1456,7 @@ function hj_passkey_signal(method, data){
 
 // App 生物辨識鎖橋接 (hj_AppLockInterface)：App 注入才有，舊版 App、網頁、macOS App 沒有
 // 送出 {command:"status"|"enable"|"disable"|"lock", callbackId}
-// 回覆 {callbackId, ok, enabled, available, type:"faceID"|"touchID"|"opticID"|"biometric"|"passcode"|"none", canLock?, error?}
+// 回覆 {callbackId, ok, enabled, available, type:"faceID"|"touchID"|"opticID"|"biometric"|"passcode"|"windowsHello"|"none", canLock?, error?}
 // - Android：postMessage 須傳字串，回覆經 hj_AppLockInterface.onmessage
 // - iOS：WKScriptMessageHandlerWithReply，postMessage 回傳 Promise
 // - canLock：App 支援 lock 指令；沒有此欄位的舊版 App 一律視為沒有 App 鎖 (applock_status 回 null)
@@ -1430,8 +1509,8 @@ function applock_status(){
 		return r.ok && r.canLock ? r : null;
 	});
 }
-// 解鎖方式名稱 (a-applock-5～9)，用於 %t
+// 解鎖方式名稱 (a-applock-5～9、13)，用於 %t
 function applock_type_name(r){
-	let type = {faceID: 5, touchID: 6, opticID: 7, biometric: 8, passcode: 9}[r.type];
+	let type = {faceID: 5, touchID: 6, opticID: 7, biometric: 8, passcode: 9, windowsHello: 13}[r.type];
 	return type ? _h("a-applock-"+type) : "";
 }

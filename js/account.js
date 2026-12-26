@@ -451,7 +451,7 @@ function email_edit(email){
 						alertify_labels(_h("a-ok-0"), _h("a-no"));
 						alertify.confirm(_h("a-email_sent-0", {$isp: u[0]}), function(e){
 							if(!e) return;
-							if(/iOS|Android/i.test(check_hjapp())) hj_href("wv?o="+u[1]);
+							if(hj_native_app()) hj_href("wv?o="+u[1]);
 							else open_url("//"+u[1]);
 						});
 					}
@@ -1178,7 +1178,8 @@ function applock_init(){
 	function applock_render(r){
 		let t = applock_type_name(r);
 		$("#applock_on").prop("checked", !!r.enabled);
-		$("[data-applock-label]").text(t ? _h("a-applock-1", {"%t": t}) : _h("a-applock-0"));
+		// Windows Hello 選項較多，用獨立的短字串，避免文字過長
+		$("[data-applock-label]").text(r.type=="windowsHello" ? _h("a-applock-14") : t ? _h("a-applock-1", {"%t": t}) : _h("a-applock-0"));
 	}
 // 勾選：App 先驗證，通過才開啟；取消勾選：直接關閉
 function applock_edit(el){

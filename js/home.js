@@ -319,7 +319,7 @@ function alice_greeting_comment(greeting_id){
 function hj_share_page(){
 	let url = location.href.replace(location.hostname, "o.hearty.me");
 
-	if(/iOS|Android/i.test(check_hjapp())){
+	if(hj_native_app()){
 		location.assign("//hearty.me/wv?s="+encodeURIComponent(url.replace(/(^\w+:|^)\/\//, "")));
 	}
 	else if(is_touch_device() && "share" in navigator){
