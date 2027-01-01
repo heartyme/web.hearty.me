@@ -888,8 +888,8 @@ function get_app(os, cp){
 		break;
 
 		case "Macintosh":
-			// 3.1.1 (Browser-Opener, Swift)
-			hj_getFile("cdn.jsdelivr.net/gh/chennien/d.hearty.app@0/mac/opener/Hearty%20Journal.dmg", fname+".dmg");
+			// 2.512.27
+			hj_getFile("cdn.jsdelivr.net/gh/chennien/d.hearty.app@7760a0632ca31b660ec4415f51ba3f37c0e0120c/mac/Hearty%20Journal.dmg", fname+".dmg");
 
 			get_app_events("macOS", cp);
 		break;
